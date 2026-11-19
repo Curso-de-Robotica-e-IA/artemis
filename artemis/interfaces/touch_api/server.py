@@ -19,9 +19,13 @@ import base64
 from io import BytesIO
 import json
 import os
+from pathlib import Path
 import re
+import threading
 from typing import Any
 
+import cv2
+from dotenv import load_dotenv
 from PIL import Image
 from pydantic import BaseModel, Field, ValidationError
 from starlette.applications import Starlette
@@ -59,6 +63,7 @@ __all__ = [
 ]
 
 _WM_SIZE_PATTERN = re.compile(r"(\d+)x(\d+)")
+_CAMERA_CAPTURE_LOCK = threading.Lock()
 
 
 class DeviceConfigRequest(BaseModel):
@@ -239,6 +244,106 @@ def _extract_image_dimensions(image_bytes: bytes) -> tuple[int, int] | None:
     return None
 
 
+def _extract_frame_dimensions(frame: Any) -> tuple[int, int] | None:
+    """Extracts ``(width, height)`` from an OpenCV image array if shape is valid."""
+    shape = getattr(frame, "shape", None)
+    if isinstance(shape, tuple) and len(shape) >= 2:
+        height, width = shape[0], shape[1]
+        if isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0:
+            return width, height
+    return None
+
+
+def _use_physical_camera() -> bool:
+    """Returns whether ``GET /screenshot`` should capture from a physical camera."""
+    raw = os.environ.get("USE_PHYSICAL_CAMERA")
+    if raw is not None:
+        return raw.strip().strip("\"'").lower() in ("true", "1", "yes", "on")
+    return bool(getattr(settings, "USE_PHYSICAL_CAMERA", False))
+
+
+def _physical_camera_index() -> int:
+    """Returns the OpenCV camera index for physical camera screenshot capture."""
+    raw = os.environ.get("PHYSICAL_CAMERA_INDEX")
+    if raw is not None:
+        cleaned = raw.strip().strip("\"'")
+        if cleaned:
+            try:
+                index = int(cleaned)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid PHYSICAL_CAMERA_INDEX={raw!r}; expected a non-negative integer."
+                ) from exc
+            if index < 0:
+                raise ValueError(
+                    f"Invalid PHYSICAL_CAMERA_INDEX={index}; expected a non-negative integer."
+                )
+            return index
+    index = int(getattr(settings, "PHYSICAL_CAMERA_INDEX", 0))
+    if index < 0:
+        raise ValueError(f"Invalid PHYSICAL_CAMERA_INDEX={index}; expected a non-negative integer.")
+    return index
+
+
+def _capture_camera_frame_sync(camera_index: int = 0) -> tuple[bytes, tuple[int, int] | None]:
+    """Captures a single frame from the physical camera and encodes it as JPEG bytes."""
+    if not _CAMERA_CAPTURE_LOCK.acquire(timeout=10.0):
+        raise TimeoutError(
+            f"Physical camera (index {camera_index}) is busy; timed out waiting for camera lock."
+        )
+
+    try:
+        cap = None
+        try:
+            cap = cv2.VideoCapture(camera_index)
+            if cap is None or not cap.isOpened():
+                raise RuntimeError(
+                    f"Physical camera (index {camera_index}) is disconnected, unavailable, or busy."
+                )
+            ret, frame = cap.read()
+        finally:
+            if cap is not None:
+                cap.release()
+    finally:
+        _CAMERA_CAPTURE_LOCK.release()
+
+    if not ret or frame is None or getattr(frame, "size", 1) == 0:
+        raise RuntimeError(
+            f"Failed to capture frame from physical camera (index {camera_index}); "
+            "the camera may be disconnected or busy."
+        )
+
+    encoded, buffer = cv2.imencode(".jpg", frame)
+    if not encoded or buffer is None:
+        raise RuntimeError(
+            f"Failed to encode frame from physical camera (index {camera_index}) as JPEG."
+        )
+
+    jpeg_bytes = buffer.tobytes() if hasattr(buffer, "tobytes") else bytes(buffer)
+    if not jpeg_bytes:
+        raise RuntimeError(
+            f"Encoded JPEG payload from physical camera (index {camera_index}) is empty."
+        )
+
+    dims = _extract_image_dimensions(jpeg_bytes) or _extract_frame_dimensions(frame)
+    return jpeg_bytes, dims
+
+
+async def _capture_camera_screenshot(
+    camera_index: int = 0,
+) -> tuple[bytes, tuple[int, int] | None]:
+    """Captures a single JPEG frame from the physical camera without blocking the event loop."""
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(_capture_camera_frame_sync, camera_index),
+            timeout=15.0,
+        )
+    except TimeoutError as exc:
+        raise TimeoutError(
+            f"Timed out capturing screenshot from physical camera (index {camera_index})."
+        ) from exc
+
+
 def _build_context(
     device_id: str | None = None,
     width: int = 1080,
@@ -321,11 +426,20 @@ def create_touch_api_app(
                 "screen_width": current_ctx.device.device_width,
                 "screen_height": current_ctx.device.device_height,
             }
+        use_camera = _use_physical_camera()
+        camera_index: int | None = None
+        if use_camera:
+            try:
+                camera_index = _physical_camera_index()
+            except ValueError:
+                camera_index = None
         return JSONResponse(
             {
                 "status": "ok",
                 "service": "artemis-touch-api",
                 "device": device_info,
+                "screenshot_source": "physical_camera" if use_camera else "adb",
+                "physical_camera_index": camera_index,
             }
         )
 
@@ -351,30 +465,52 @@ def create_touch_api_app(
         )
         return str(serial), int(width), int(height)
 
+    def _screenshot_error_response(message: str, exc: BaseException) -> JSONResponse:
+        body = ScreenshotResponse(
+            ok=False,
+            image_base64=None,
+            screen_width=0,
+            screen_height=0,
+            message=message,
+            error=str(exc),
+        )
+        return JSONResponse(body.model_dump(), status_code=500)
+
     async def screenshot_endpoint(request: Request) -> JSONResponse:
         query_device_id = request.query_params.get("device_id")
         device_id, fallback_w, fallback_h = _resolve_device_info(query_device_id)
-        try:
-            raw_bytes = await _capture_adb_screenshot(device_id)
-        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
-            logger.error(f"GET /screenshot failed for '{device_id}': {exc}")
-            body = ScreenshotResponse(
-                ok=False,
-                image_base64=None,
-                screen_width=0,
-                screen_height=0,
-                message=f"Failed to capture screenshot for '{device_id}'.",
-                error=str(exc),
+
+        if _use_physical_camera():
+            try:
+                camera_index = _physical_camera_index()
+                raw_bytes, dims = await _capture_camera_screenshot(camera_index=camera_index)
+            except (cv2.error, RuntimeError, OSError, ValueError, TimeoutError) as exc:
+                logger.error(f"GET /screenshot (physical camera) failed: {exc}")
+                return _screenshot_error_response(
+                    "Failed to capture screenshot from physical camera.", exc
+                )
+
+            width, height = dims if dims is not None else (fallback_w, fallback_h)
+            message = (
+                f"Captured physical camera screenshot ({width}x{height}, index {camera_index})."
             )
-            return JSONResponse(body.model_dump(), status_code=500)
+        else:
+            try:
+                raw_bytes = await _capture_adb_screenshot(device_id)
+            except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+                logger.error(f"GET /screenshot failed for '{device_id}': {exc}")
+                return _screenshot_error_response(
+                    f"Failed to capture screenshot for '{device_id}'.", exc
+                )
 
-        dims = _extract_image_dimensions(raw_bytes)
-        width, height = dims if dims is not None else (fallback_w, fallback_h)
+            dims = _extract_image_dimensions(raw_bytes)
+            width, height = dims if dims is not None else (fallback_w, fallback_h)
 
-        current_ctx: ArtemisContext | None = state_holder.get("ctx")
-        if dims is not None and current_ctx and current_ctx.device and not query_device_id:
-            current_ctx.device.device_width = width
-            current_ctx.device.device_height = height
+            current_ctx: ArtemisContext | None = state_holder.get("ctx")
+            if dims is not None and current_ctx and current_ctx.device and not query_device_id:
+                current_ctx.device.device_width = width
+                current_ctx.device.device_height = height
+            message = f"Captured screenshot ({width}x{height})."
 
         image_b64 = base64.b64encode(raw_bytes).decode("ascii")
         body = ScreenshotResponse(
@@ -382,7 +518,7 @@ def create_touch_api_app(
             image_base64=image_b64,
             screen_width=width,
             screen_height=height,
-            message=f"Captured screenshot ({width}x{height}).",
+            message=message,
         )
         return JSONResponse(body.model_dump(), status_code=200)
 
@@ -589,6 +725,19 @@ def main() -> None:
     """Runs the ADB Touch HTTP API server using Uvicorn."""
     import uvicorn
 
+    cwd_env = Path.cwd() / ".env"
+    if cwd_env.is_file():
+        load_dotenv(dotenv_path=cwd_env, override=False)
+
+    use_camera = _use_physical_camera()
+    if use_camera:
+        try:
+            capture_desc = f"physical_camera (index {_physical_camera_index()})"
+        except ValueError as exc:
+            capture_desc = f"physical_camera (invalid index: {exc})"
+    else:
+        capture_desc = "adb"
+    logger.info(f"Touch API GET /screenshot capture source: {capture_desc}")
     host = os.environ.get("TOUCH_API_HOST", "127.0.0.1")
     port = int(os.environ.get("TOUCH_API_PORT", "8001"))
     uvicorn.run(app, host=host, port=port)

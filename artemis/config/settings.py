@@ -47,12 +47,35 @@ from artemis.config.paths import (
 )
 from third_party.mobile_use.utils.logger import get_logger
 
+
+def _safe_is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
+def _load_dotenv_candidates() -> None:
+    """Load .env files without overriding explicit process environment variables.
+
+    Precedence: process env > CWD .env > canonical .env > global app .env.
+    """
+    seen: set[Path] = set()
+    for candidate in (Path.cwd() / ".env", get_env_file(), GLOBAL_APP_DIR / ".env"):
+        if not _safe_is_file(candidate):
+            continue
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            resolved = candidate
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        load_dotenv(dotenv_path=candidate, override=False, verbose=True)
+
+
 # Installed wheels load .env from the user directory, outside site-packages.
-_canonical_env = get_env_file()
-load_dotenv(dotenv_path=_canonical_env, override=True, verbose=True)
-_global_env = GLOBAL_APP_DIR / ".env"
-if _global_env.exists() and _global_env.resolve() != _canonical_env.resolve():
-    load_dotenv(dotenv_path=_global_env, override=True, verbose=True)
+_load_dotenv_candidates()
 
 logger = get_logger(__name__)
 
@@ -148,6 +171,47 @@ class Settings(BaseSettings):
             "(real robot connection and internal setup typically takes 3+ minutes)."
         ),
     )
+    USE_PHYSICAL_CAMERA: bool = Field(
+        default=False,
+        description=(
+            "If True, the Touch API GET /screenshot endpoint captures frames from a connected "
+            "physical USB camera instead of ADB screencap."
+        ),
+    )
+
+    @field_validator("USE_PHYSICAL_CAMERA", mode="before")
+    @classmethod
+    def _parse_use_physical_camera(cls, v: object) -> bool:
+        if isinstance(v, bool):
+            return v
+        if v is None:
+            return False
+        return str(v).strip().strip("\"'").lower() in ("true", "1", "yes", "on")
+
+    PHYSICAL_CAMERA_INDEX: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "OpenCV camera index used by the Touch API GET /screenshot endpoint when "
+            "USE_PHYSICAL_CAMERA=true (0 = first camera; use 1+ on hosts with an "
+            "integrated webcam to target an external USB camera)."
+        ),
+    )
+
+    @field_validator("PHYSICAL_CAMERA_INDEX", mode="before")
+    @classmethod
+    def _parse_physical_camera_index(cls, v: object) -> int:
+        if v is None:
+            return 0
+        if isinstance(v, bool):
+            raise ValueError("PHYSICAL_CAMERA_INDEX must be a non-negative integer.")
+        if isinstance(v, int):
+            return v
+        cleaned = str(v).strip().strip("\"'")
+        if not cleaned:
+            return 0
+        return int(cleaned)
+
     # UI hierarchy backend: "auto" = Accessibility Helper with UIAutomator2
     # fallback, "helper" = helper only, "uiautomator" = UIAutomator2 only.
     ARTEMIS_HIERARCHY_BACKEND: str = Field(default="auto")
