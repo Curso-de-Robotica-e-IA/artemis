@@ -14,9 +14,12 @@
 
 """Tests for HttpTouchActuator and the HTTP Touch API server."""
 
-from unittest.mock import AsyncMock, patch
+import base64
+from io import BytesIO
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+from PIL import Image
 import pytest
 
 from artemis.config.settings import settings
@@ -345,3 +348,167 @@ async def test_agent_startup_mandatorily_calls_touch_api_device(monkeypatch):
     ):
         with pytest.raises(AgentError, match="Failed to configure device 'robot-device-01'"):
             await agent_fail.init()
+
+
+def _encode_test_image(width: int, height: int, fmt: str) -> bytes:
+    buf = BytesIO()
+    Image.new("RGB", (width, height), color=(12, 34, 56)).save(buf, format=fmt)
+    return buf.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_screenshot_route_uses_adb_when_physical_camera_disabled(touch_app, monkeypatch):
+    monkeypatch.setenv("USE_PHYSICAL_CAMERA", "false")
+    monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", False)
+    png_bytes = _encode_test_image(100, 200, "PNG")
+
+    async with _make_client(touch_app) as http_client:
+        with (
+            patch(
+                "artemis.interfaces.touch_api.server._capture_adb_screenshot",
+                new=AsyncMock(return_value=png_bytes),
+            ) as mock_adb,
+            patch("artemis.interfaces.touch_api.server.cv2.VideoCapture") as mock_cap,
+        ):
+            health_resp = await http_client.get("/health")
+            assert health_resp.status_code == 200
+            health_data = health_resp.json()
+            assert health_data["screenshot_source"] == "adb"
+            assert health_data["physical_camera_index"] is None
+
+            resp = await http_client.get("/screenshot")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["ok"] is True
+            assert data["screen_width"] == 100
+            assert data["screen_height"] == 200
+            assert base64.b64decode(data["image_base64"]) == png_bytes
+            mock_adb.assert_awaited_once()
+            mock_cap.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_screenshot_route_uses_physical_camera_when_enabled(touch_app, monkeypatch):
+    monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
+    monkeypatch.setenv("PHYSICAL_CAMERA_INDEX", "1")
+    jpeg_bytes = _encode_test_image(320, 240, "JPEG")
+    fake_frame = MagicMock(shape=(240, 320, 3), size=240 * 320 * 3)
+    fake_cap = MagicMock()
+    fake_cap.isOpened.return_value = True
+    fake_cap.read.return_value = (True, fake_frame)
+
+    async with _make_client(touch_app) as http_client:
+        with (
+            patch(
+                "artemis.interfaces.touch_api.server._capture_adb_screenshot",
+                new=AsyncMock(),
+            ) as mock_adb,
+            patch(
+                "artemis.interfaces.touch_api.server.cv2.VideoCapture",
+                return_value=fake_cap,
+            ) as mock_cap_cls,
+            patch(
+                "artemis.interfaces.touch_api.server.cv2.imencode",
+                return_value=(True, jpeg_bytes),
+            ),
+        ):
+            health_resp = await http_client.get("/health")
+            assert health_resp.status_code == 200
+            health_data = health_resp.json()
+            assert health_data["screenshot_source"] == "physical_camera"
+            assert health_data["physical_camera_index"] == 1
+
+            resp = await http_client.get("/screenshot")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["ok"] is True
+            assert data["screen_width"] == 320
+            assert data["screen_height"] == 240
+            assert "index 1" in data["message"]
+            assert base64.b64decode(data["image_base64"]) == jpeg_bytes
+            mock_cap_cls.assert_called_once_with(1)
+            fake_cap.release.assert_called_once()
+            assert mock_adb.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_screenshot_route_physical_camera_error_never_falls_back_to_adb(
+    touch_app, monkeypatch
+):
+    monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
+    monkeypatch.setenv("PHYSICAL_CAMERA_INDEX", "1")
+    fake_cap = MagicMock()
+    fake_cap.isOpened.return_value = False
+
+    async with _make_client(touch_app) as http_client:
+        with (
+            patch(
+                "artemis.interfaces.touch_api.server._capture_adb_screenshot",
+                new=AsyncMock(),
+            ) as mock_adb,
+            patch(
+                "artemis.interfaces.touch_api.server.cv2.VideoCapture",
+                return_value=fake_cap,
+            ) as mock_cap_cls,
+        ):
+            resp = await http_client.get("/screenshot")
+            assert resp.status_code == 500
+            data = resp.json()
+            assert data["ok"] is False
+            assert data["image_base64"] is None
+            assert "index 1" in (data["error"] or "")
+            mock_cap_cls.assert_called_once_with(1)
+            fake_cap.release.assert_called_once()
+            assert mock_adb.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_screenshot_route_invalid_camera_index_returns_500_without_adb_fallback(
+    touch_app, monkeypatch
+):
+    monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
+
+    async with _make_client(touch_app) as http_client:
+        with patch(
+            "artemis.interfaces.touch_api.server._capture_adb_screenshot",
+            new=AsyncMock(),
+        ) as mock_adb:
+            for invalid_index in ("not-an-int", "-1"):
+                monkeypatch.setenv("PHYSICAL_CAMERA_INDEX", invalid_index)
+                resp = await http_client.get("/screenshot")
+                assert resp.status_code == 500
+                data = resp.json()
+                assert data["ok"] is False
+                assert data["image_base64"] is None
+                assert "PHYSICAL_CAMERA_INDEX" in (data["error"] or "")
+            assert mock_adb.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_screenshot_route_falls_back_to_settings_when_env_unset(touch_app, monkeypatch):
+    monkeypatch.delenv("USE_PHYSICAL_CAMERA", raising=False)
+    monkeypatch.delenv("PHYSICAL_CAMERA_INDEX", raising=False)
+    monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", True)
+    monkeypatch.setattr(settings, "PHYSICAL_CAMERA_INDEX", 2)
+    fake_cap = MagicMock()
+    fake_cap.isOpened.return_value = False
+
+    async with _make_client(touch_app) as http_client:
+        with (
+            patch(
+                "artemis.interfaces.touch_api.server._capture_adb_screenshot",
+                new=AsyncMock(),
+            ) as mock_adb,
+            patch(
+                "artemis.interfaces.touch_api.server.cv2.VideoCapture",
+                return_value=fake_cap,
+            ) as mock_cap_cls,
+        ):
+            resp = await http_client.get("/screenshot")
+            assert resp.status_code == 500
+            data = resp.json()
+            assert data["ok"] is False
+            assert data["image_base64"] is None
+            assert "index 2" in (data["error"] or "")
+            mock_cap_cls.assert_called_once_with(2)
+            assert mock_adb.await_count == 0
