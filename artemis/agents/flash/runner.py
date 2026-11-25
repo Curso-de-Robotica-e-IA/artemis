@@ -41,8 +41,10 @@ import asyncio
 import base64
 from dataclasses import dataclass, field
 import json
+import os
 from pathlib import Path
 import re
+from typing import Any
 import uuid
 
 from jinja2 import Template
@@ -107,7 +109,51 @@ _NO_TOOL_CALL_NOTICE = (
     " action tool or 'report_task_status'."
 )
 
+_PURE_VISUAL_NO_TOOL_CALL_NOTICE = (
+    "You did not call any tools last turn. Do not end a turn with text-only intent "
+    "(such as saying you will type letters). Immediately call 'click' on the single next "
+    "visible keyboard key or UI target, or 'report_task_status' if the goal is already complete."
+)
+
+_LLM_TIMEOUT_RETRY_NOTICE = (
+    "Your previous response timed out before completing. Keep your reasoning to one short "
+    "sentence and immediately emit a single action tool call (for example, a single 'click' "
+    "on the next key or target)."
+)
+
 _FINAL_TURN_WARNING = "[WARNING] This is your final turn; only 'report_task_status' is available."
+
+_LOCAL_SINGLE_GPU_PROVIDERS = frozenset({"ollama", "vllm"})
+_DEFAULT_CLOUD_HARD_TIMEOUT_S = 180.0
+_DEFAULT_LOCAL_HARD_TIMEOUT_S = 300.0
+_MAX_CONSECUTIVE_LLM_TIMEOUTS = 2
+_MAX_CONSECUTIVE_NO_TOOL_TURNS = 5
+
+
+def _extract_provider_name(raw_provider: Any) -> str:
+    """Safely extracts a lowercase provider name, ignoring Mock/unknown objects."""
+    if isinstance(raw_provider, str):
+        return raw_provider.strip().lower()
+    value = getattr(raw_provider, "value", None)
+    if isinstance(value, str):
+        return value.strip().lower()
+    return ""
+
+
+def _is_local_single_gpu_summarizer(
+    ctx: ArtemisContext, step_summarizer_cfg: StepSummarizerConfig
+) -> bool:
+    """Returns True when the background summarizer shares a local single-GPU endpoint."""
+    for env_key in ("ARTEMIS_STEP_SUMMARIZER", "STEP_SUMMARIZER"):
+        if (os.environ.get(env_key) or "").strip():
+            return False
+
+    provider_name = _extract_provider_name(getattr(step_summarizer_cfg, "provider", None))
+    if not provider_name:
+        llm_cfg = getattr(ctx, "llm_config", None) if ctx is not None else None
+        default_cfg = getattr(llm_cfg, "default", None)
+        provider_name = _extract_provider_name(getattr(default_cfg, "provider", None))
+    return provider_name in _LOCAL_SINGLE_GPU_PROVIDERS
 
 
 @dataclass
@@ -167,6 +213,13 @@ class FlashRunner:
         summarizer_enabled = self.step_summarizer_cfg.enabled and getattr(
             settings, "ARTEMIS_STEP_SUMMARIZER", True
         )
+        if summarizer_enabled and _is_local_single_gpu_summarizer(ctx, self.step_summarizer_cfg):
+            logger.info(
+                "Disabling background VisualStepSummarizer on local single-GPU provider "
+                "(ollama/vllm) to prevent FlashRunner LLM queue starvation. "
+                "Set ARTEMIS_STEP_SUMMARIZER=true to override."
+            )
+            summarizer_enabled = False
         self.summarizer = (
             VisualStepSummarizer(
                 ctx,
@@ -230,11 +283,14 @@ class FlashRunner:
             tools.append(VIDEO_ANALYZER_TOOL)
         tools.append(REPORT_TASK_STATUS_TOOL)
         tools = [t for t in tools if not is_tool_denylisted(self.ctx, t.name, "flash")]
-        # With an actuator installed, drop declarations for device actions the
-        # backend does not implement (and append its extension tools); without
-        # one, the full historical declaration set is kept.
+        # Filter device-action declarations against the active actuator backend
+        # (falling back to the executor's default actuator) so disabled optional
+        # tools such as manage_app / input_text are hidden from the model too.
         actuator = getattr(self.ctx, "actuator", None)
-        if actuator is not None:
+        if actuator is None:
+            executor = getattr(self, "executor", None)
+            actuator = getattr(executor, "actuator", None)
+        if actuator is not None and callable(getattr(actuator, "capabilities", None)):
             from artemis.mcp.action_manifest import filter_declarations
 
             tools = filter_declarations(tools, actuator, "flash")
@@ -979,6 +1035,23 @@ class FlashRunner:
             )
         return pre_screenshot_bytes, xml_list, action_sequence
 
+    @staticmethod
+    def _resolve_hard_timeout(llm: Any) -> float:
+        """Resolves the per-turn LLM hard timeout, giving local GPU endpoints extra headroom."""
+        raw_override = (os.environ.get("ARTEMIS_FLASH_LLM_TIMEOUT") or "").strip()
+        if raw_override:
+            try:
+                parsed = float(raw_override)
+                if parsed > 0:
+                    return parsed
+            except ValueError:
+                pass
+        endpoint = getattr(llm, "endpoint", None)
+        provider_name = _extract_provider_name(getattr(endpoint, "provider", None))
+        if provider_name in _LOCAL_SINGLE_GPU_PROVIDERS:
+            return _DEFAULT_LOCAL_HARD_TIMEOUT_S
+        return _DEFAULT_CLOUD_HARD_TIMEOUT_S
+
     async def _invoke_model(self, llm, current_tools: list, messages: list[BaseMessage]):
         """Binds the active tools and invokes the model through the LLM gateway."""
         # Bind active tools
@@ -988,7 +1061,9 @@ class FlashRunner:
         # retries, and pause/resume are all owned by the LLM gateway
         # (acomplete); a typed LLMCallError propagates if it gives up.
         return await invoke_llm_with_timeout_message(
-            acomplete(bound_llm, messages), timeout_seconds=10, hard_timeout=180
+            acomplete(bound_llm, messages),
+            timeout_seconds=10,
+            hard_timeout=self._resolve_hard_timeout(llm),
         )
 
     async def _process_tool_calls(
@@ -1145,6 +1220,7 @@ class FlashRunner:
 
         tools_declaration = self._get_tools()
         report_only_tools = [t for t in tools_declaration if t.name == "report_task_status"]
+        pure_visual_mode = not any(t.name == "input_text" for t in tools_declaration)
 
         ledger, img_bytes, xml_list = await self._prepare_conversation(state, tools_declaration)
 
@@ -1155,6 +1231,8 @@ class FlashRunner:
         current_xml_list = xml_list
         previous_turn: _TurnRecord | None = None
         pending_notices: list[str] = []
+        consecutive_timeouts = 0
+        consecutive_no_tool_turns = 0
 
         while limit is None or turns < limit:
             turns += 1
@@ -1195,7 +1273,19 @@ class FlashRunner:
             turn_base = len(messages) - 1
             current_tools = report_only_tools if is_final else tools_declaration
 
-            response = await self._invoke_model(llm, current_tools, messages)
+            try:
+                response = await self._invoke_model(llm, current_tools, messages)
+            except TimeoutError as timeout_err:
+                consecutive_timeouts += 1
+                if is_final or consecutive_timeouts > _MAX_CONSECUTIVE_LLM_TIMEOUTS:
+                    raise
+                logger.warning(
+                    f"FlashRunner turn {turns} LLM call timed out ({timeout_err}); "
+                    f"retrying ({consecutive_timeouts}/{_MAX_CONSECUTIVE_LLM_TIMEOUTS})..."
+                )
+                pending_notices.append(_LLM_TIMEOUT_RETRY_NOTICE)
+                continue
+            consecutive_timeouts = 0
 
             if response is None:
                 break
@@ -1224,6 +1314,7 @@ class FlashRunner:
             tool_calls = self._resolve_tool_calls(response, raw_text)
 
             if not tool_calls:
+                consecutive_no_tool_turns += 1
                 logger.info(
                     f"FlashRunner received response without tool calls at turn {turns}:"
                     f" {raw_text[:100]}..."
@@ -1231,10 +1322,22 @@ class FlashRunner:
                 if is_final:
                     final_report = {"status": "failed", "explanation": raw_text}
                     break
-                pending_notices.append(_NO_TOOL_CALL_NOTICE)
+                if consecutive_no_tool_turns >= _MAX_CONSECUTIVE_NO_TOOL_TURNS:
+                    final_report = {
+                        "status": "failed",
+                        "explanation": (
+                            f"Model emitted {consecutive_no_tool_turns} consecutive responses "
+                            f"without any tool calls. Last response: {raw_text}"
+                        ),
+                    }
+                    break
+                pending_notices.append(
+                    _PURE_VISUAL_NO_TOOL_CALL_NOTICE if pure_visual_mode else _NO_TOOL_CALL_NOTICE
+                )
                 ledger.stage_turn(messages[turn_base:])
                 previous_turn = _TurnRecord()
                 continue
+            consecutive_no_tool_turns = 0
 
             # Process tool calls
             turn = _TurnRecord()

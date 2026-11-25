@@ -31,6 +31,10 @@ import re
 import time
 from typing import Any
 
+from artemis.config.settings import (
+    is_adb_launch_app_disabled,
+    is_pure_visual_input_mode,
+)
 from artemis.context import ArtemisContext
 from artemis.controllers.unified_controller import UnifiedMobileController
 from artemis.mcp.action_manifest import DEVICE_ACTIONS, ExtensionTool
@@ -112,7 +116,13 @@ class AdbActuator:
     # --- Contract --------------------------------------------------------------------
 
     def capabilities(self) -> frozenset[str]:
-        return DEVICE_ACTIONS
+        caps = set(DEVICE_ACTIONS)
+        if is_adb_launch_app_disabled():
+            caps.discard("manage_app")
+        if is_pure_visual_input_mode():
+            caps.discard("manage_app")
+            caps.discard("input_text")
+        return frozenset(caps)
 
     def extensions(self) -> list[ExtensionTool]:
         return []
@@ -192,6 +202,13 @@ class AdbActuator:
         target: tuple[int, int] | None = None,
         clear_exist: bool = True,
     ) -> ActionResult:
+        if "input_text" not in self.capabilities() and is_pure_visual_input_mode():
+            return ActionResult.failure(
+                "input_text",
+                "Direct ADB text injection is disabled in pure visual input mode. Tap the "
+                "search/input field and tap each letter key individually on the on-screen keyboard.",
+                code=ActionCode.UNSUPPORTED,
+            )
         coords = None
         if target:
             nx, ny = target
@@ -260,30 +277,51 @@ class AdbActuator:
                 code=ActionCode.INVALID_ARGS,
             )
 
+        res: Any = None
         if key_str == "back" and hasattr(self.controller, "go_back"):
-            await self.controller.go_back()
+            res = await self.controller.go_back()
         elif key_str == "home" and hasattr(self.controller, "go_home"):
-            await self.controller.go_home()
+            res = await self.controller.go_home()
         elif key_str == "enter" and hasattr(self.controller, "press_enter"):
-            await self.controller.press_enter()
+            res = await self.controller.press_enter()
         elif hasattr(self.controller, "press_key"):
             # Pass unrecognized keycodes through verbatim (KEYCODE_* names, numeric
             # codes): the driver resolves or forwards them, matching the historical
             # adb_server behavior of accepting any Android key event.
             res = await self.controller.press_key(key)
-            err = getattr(res, "error", None) if res else None
-            if err:
-                return ActionResult.failure(
-                    "press_key",
-                    f"Error executing key press '{key}': {err}",
-                    detail=str(err),
-                )
-            if not res:
-                return ActionResult.failure("press_key", f"Error executing key press '{key}'.")
+        else:
+            return ActionResult.failure(
+                "press_key",
+                f"Controller does not support key press '{key}'.",
+                code=ActionCode.UNSUPPORTED,
+            )
+
+        err = getattr(res, "error", None) if res is not None else None
+        if err:
+            logger.error(f"Error executing key press '{key}': {err}")
+            return ActionResult.failure(
+                "press_key",
+                f"Error executing key press '{key}': {err}",
+                detail=str(err),
+            )
+        if not res:
+            logger.error(f"Key press '{key}' failed on device (controller returned {res!r}).")
+            return ActionResult.failure(
+                "press_key",
+                f"Error executing key press '{key}': device command failed.",
+                detail=f"Controller returned {res!r}",
+            )
 
         return ActionResult.success("press_key", f"Pressed key '{key}'.")
 
     async def manage_app(self, action: str, app_name: str) -> ActionResult:
+        if "manage_app" not in self.capabilities() and is_adb_launch_app_disabled():
+            return ActionResult.failure(
+                "manage_app",
+                "ADB app launch/stop is disabled in physical camera / pure visual input mode. "
+                "Navigate visually on screen to open the app.",
+                code=ActionCode.UNSUPPORTED,
+            )
         # Imported lazily: launch_app pulls in tool wrappers that are costly at import.
         from artemis.tools.mobile.launch_app import find_package
         from third_party.mobile_use.utils.app_launch_utils import launch_app_with_retries

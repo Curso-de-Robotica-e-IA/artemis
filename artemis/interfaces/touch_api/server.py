@@ -15,17 +15,22 @@
 """HTTP Touch & Input API server backed by ADB."""
 
 import asyncio
+import atexit
 import base64
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
+import sys
 import threading
+import time
 from typing import Any
 
 import cv2
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 from PIL import Image
 from pydantic import BaseModel, Field, ValidationError
 from starlette.applications import Starlette
@@ -33,9 +38,15 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from artemis.config.settings import settings
+from artemis.config.paths import get_env_file
+from artemis.config.settings import PROCESS_ENV_KEYS, settings
 from artemis.context import ArtemisContext, DeviceContext, DevicePlatform
 from artemis.controllers.unified_controller import UnifiedMobileController
+from artemis.interfaces.touch_api.aruco_crop import (
+    ArucoCropConfig,
+    ArucoScreenCropper,
+    resolve_aruco_dictionary,
+)
 from artemis.mcp.action_types import ActionResult
 from artemis.mcp.actuators.adb import AdbActuator
 from artemis.platform import platform
@@ -59,11 +70,39 @@ __all__ = [
     "TapSequenceRequest",
     "TouchActionResponse",
     "app",
+    "close_physical_camera",
     "create_touch_api_app",
+    "reset_aruco_homography_cache",
 ]
 
 _WM_SIZE_PATTERN = re.compile(r"(\d+)x(\d+)")
 _CAMERA_CAPTURE_LOCK = threading.Lock()
+_CAMERA_WARMUP_FRAMES = 2
+_CAMERA_FLUSH_FRAMES = 6
+_MIN_LIVE_FLUSH_GRABS = 4
+_LIVE_GRAB_THRESHOLD_S = 0.015
+_PERSISTENT_CAMERA_CAP: Any = None
+_PERSISTENT_CAMERA_INDEX: int | None = None
+_PERSISTENT_CAMERA_BACKEND: str | None = None
+_ARUCO_CROPPER = ArucoScreenCropper()
+_CAMERA_ENV_DEFAULTS: dict[str, Any] = {
+    "USE_PHYSICAL_CAMERA": False,
+    "PHYSICAL_CAMERA_INDEX": 0,
+    "PHYSICAL_CAMERA_FLUSH_FRAMES": _CAMERA_FLUSH_FRAMES,
+    "PHYSICAL_CAMERA_SETTLE_MS": 500,
+    "USE_ARUCO_CROP": False,
+    "ARUCO_DICT": "DICT_6X6_250",
+    "ARUCO_OUTPUT_WIDTH": 720,
+    "ARUCO_OUTPUT_HEIGHT": 1600,
+    "ARUCO_CROP_TOP": 0.0,
+    "ARUCO_CROP_BOTTOM": 0.0,
+    "ARUCO_CROP_LEFT": 0.0,
+    "ARUCO_CROP_RIGHT": 0.0,
+}
+_CAMERA_ENV_KEYS: tuple[str, ...] = tuple(_CAMERA_ENV_DEFAULTS.keys())
+_DOTENV_REFRESH_LOCK = threading.Lock()
+_DOTENV_MTIMES: dict[Path, int | None] = {}
+_DOTENV_LOADED_CAMERA_KEYS: set[str] = set()
 
 
 class DeviceConfigRequest(BaseModel):
@@ -254,8 +293,84 @@ def _extract_frame_dimensions(frame: Any) -> tuple[int, int] | None:
     return None
 
 
+def _camera_dotenv_candidates() -> list[Path]:
+    """Returns unique candidate ``.env`` paths in precedence order (highest first)."""
+    candidates: list[Path] = []
+    seen: set[Path] = set()
+    for raw_path in (Path.cwd() / ".env", get_env_file()):
+        try:
+            resolved = raw_path.resolve()
+        except OSError:
+            resolved = raw_path
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        candidates.append(resolved)
+    return candidates
+
+
+def _snapshot_dotenv_mtimes(candidates: list[Path]) -> dict[Path, int | None]:
+    snapshot: dict[Path, int | None] = {}
+    for path in candidates:
+        try:
+            snapshot[path] = path.stat().st_mtime_ns if path.is_file() else None
+        except OSError:
+            snapshot[path] = None
+    return snapshot
+
+
+def _init_dotenv_tracking() -> None:
+    _DOTENV_MTIMES.clear()
+    _DOTENV_MTIMES.update(_snapshot_dotenv_mtimes(_camera_dotenv_candidates()))
+    for key in _CAMERA_ENV_KEYS:
+        if key in os.environ and key not in PROCESS_ENV_KEYS:
+            _DOTENV_LOADED_CAMERA_KEYS.add(key)
+
+
+_init_dotenv_tracking()
+
+
+def _refresh_camera_env_from_dotenv() -> None:
+    """Hot-reloads camera flags when ``.env`` changes without restarting the server."""
+    candidates = _camera_dotenv_candidates()
+    current_mtimes = _snapshot_dotenv_mtimes(candidates)
+    with _DOTENV_REFRESH_LOCK:
+        if current_mtimes == _DOTENV_MTIMES:
+            return
+        _DOTENV_MTIMES.clear()
+        _DOTENV_MTIMES.update(current_mtimes)
+
+        merged: dict[str, str] = {}
+        for path in reversed(candidates):
+            if current_mtimes.get(path) is None:
+                continue
+            try:
+                parsed = dotenv_values(path)
+            except OSError:
+                continue
+            for key in _CAMERA_ENV_KEYS:
+                val = parsed.get(key)
+                if val is not None:
+                    merged[key] = val
+
+        for key in _CAMERA_ENV_KEYS:
+            if key in PROCESS_ENV_KEYS:
+                continue
+            if key in merged:
+                os.environ[key] = merged[key]
+                _DOTENV_LOADED_CAMERA_KEYS.add(key)
+                if not merged[key].strip().strip("\"'") and hasattr(settings, key):
+                    setattr(settings, key, _CAMERA_ENV_DEFAULTS[key])
+            elif key in _DOTENV_LOADED_CAMERA_KEYS:
+                os.environ.pop(key, None)
+                _DOTENV_LOADED_CAMERA_KEYS.discard(key)
+                if hasattr(settings, key):
+                    setattr(settings, key, _CAMERA_ENV_DEFAULTS[key])
+
+
 def _use_physical_camera() -> bool:
     """Returns whether ``GET /screenshot`` should capture from a physical camera."""
+    _refresh_camera_env_from_dotenv()
     raw = os.environ.get("USE_PHYSICAL_CAMERA")
     if raw is not None:
         return raw.strip().strip("\"'").lower() in ("true", "1", "yes", "on")
@@ -264,6 +379,7 @@ def _use_physical_camera() -> bool:
 
 def _physical_camera_index() -> int:
     """Returns the OpenCV camera index for physical camera screenshot capture."""
+    _refresh_camera_env_from_dotenv()
     raw = os.environ.get("PHYSICAL_CAMERA_INDEX")
     if raw is not None:
         cleaned = raw.strip().strip("\"'")
@@ -285,33 +401,311 @@ def _physical_camera_index() -> int:
     return index
 
 
-def _capture_camera_frame_sync(camera_index: int = 0) -> tuple[bytes, tuple[int, int] | None]:
+def _use_aruco_crop() -> bool:
+    """Returns whether ``GET /screenshot`` should rectify and crop via ArUco markers."""
+    _refresh_camera_env_from_dotenv()
+    raw = os.environ.get("USE_ARUCO_CROP")
+    if raw is not None:
+        return raw.strip().strip("\"'").lower() in ("true", "1", "yes", "on")
+    return bool(getattr(settings, "USE_ARUCO_CROP", False))
+
+
+def _read_env_or_setting_str(key: str, default: str) -> str:
+    raw = os.environ.get(key)
+    if raw is not None:
+        cleaned = raw.strip().strip("\"'")
+        if cleaned:
+            return cleaned
+    val = getattr(settings, key, default)
+    cleaned_val = str(val).strip().strip("\"'")
+    return cleaned_val or default
+
+
+def _read_env_or_setting_int(key: str, default: int) -> int:
+    raw = os.environ.get(key)
+    if raw is not None:
+        cleaned = raw.strip().strip("\"'")
+        if cleaned:
+            try:
+                value = int(cleaned)
+            except ValueError as exc:
+                raise ValueError(f"Invalid {key}={raw!r}; expected a positive integer.") from exc
+            if value <= 0:
+                raise ValueError(f"Invalid {key}={value}; expected a positive integer.")
+            return value
+    value = int(getattr(settings, key, default))
+    if value <= 0:
+        raise ValueError(f"Invalid {key}={value}; expected a positive integer.")
+    return value
+
+
+def _read_env_or_setting_margin(key: str, default: float = 0.0) -> float:
+    raw = os.environ.get(key)
+    if raw is not None:
+        cleaned = raw.strip().strip("\"'")
+        if cleaned:
+            try:
+                value = float(cleaned)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid {key}={raw!r}; expected a float between 0.0 and 0.45."
+                ) from exc
+            return value
+    return float(getattr(settings, key, default))
+
+
+def _camera_flush_frames() -> int:
+    """Returns the number of buffered frames to flush on the persistent camera handle."""
+    _refresh_camera_env_from_dotenv()
+    raw = os.environ.get("PHYSICAL_CAMERA_FLUSH_FRAMES")
+    if raw is not None:
+        cleaned = raw.strip().strip("\"'")
+        if cleaned:
+            try:
+                return max(1, min(30, int(cleaned)))
+            except ValueError:
+                pass
+    configured = int(getattr(settings, "PHYSICAL_CAMERA_FLUSH_FRAMES", _CAMERA_FLUSH_FRAMES))
+    return max(1, min(30, configured))
+
+
+def _physical_camera_settle_ms() -> int:
+    """Returns the post-action settle delay (ms) before physical camera frame capture."""
+    _refresh_camera_env_from_dotenv()
+    raw = os.environ.get("PHYSICAL_CAMERA_SETTLE_MS")
+    if raw is not None:
+        cleaned = raw.strip().strip("\"'")
+        if cleaned:
+            try:
+                return max(0, int(cleaned))
+            except ValueError:
+                pass
+    return max(0, int(getattr(settings, "PHYSICAL_CAMERA_SETTLE_MS", 500)))
+
+
+def _flush_persistent_camera_locked(cap: Any, max_grabs: int, deadline: float) -> bool:
+    """Drains stale DirectShow/UVC ring-buffer frames before reading the live frame."""
+    grabs = max(1, int(max_grabs))
+    for idx in range(grabs):
+        if time.monotonic() >= deadline:
+            return False
+        grab_start = time.monotonic()
+        if not cap.grab():
+            return False
+        grab_dt = time.monotonic() - grab_start
+        # Once buffered frames are drained, grab() blocks briefly for the next camera vsync.
+        if idx + 1 >= _MIN_LIVE_FLUSH_GRABS and grab_dt >= _LIVE_GRAB_THRESHOLD_S:
+            break
+    return True
+
+
+def _aruco_crop_config() -> ArucoCropConfig:
+    """Resolves validated ArUco rectification and crop config from env and settings."""
+    _refresh_camera_env_from_dotenv()
+    dict_name = _read_env_or_setting_str("ARUCO_DICT", "DICT_6X6_250")
+    canonical_dict, _ = resolve_aruco_dictionary(dict_name)
+    return ArucoCropConfig(
+        dict_name=canonical_dict,
+        output_width=_read_env_or_setting_int("ARUCO_OUTPUT_WIDTH", 720),
+        output_height=_read_env_or_setting_int("ARUCO_OUTPUT_HEIGHT", 1600),
+        crop_top=_read_env_or_setting_margin("ARUCO_CROP_TOP", 0.0),
+        crop_bottom=_read_env_or_setting_margin("ARUCO_CROP_BOTTOM", 0.0),
+        crop_left=_read_env_or_setting_margin("ARUCO_CROP_LEFT", 0.0),
+        crop_right=_read_env_or_setting_margin("ARUCO_CROP_RIGHT", 0.0),
+    )
+
+
+def _camera_capture_backends() -> list[tuple[str, int | None]]:
+    """Returns ordered OpenCV VideoCapture backends to try on the current platform."""
+    if sys.platform == "win32":
+        backends: list[tuple[str, int | None]] = []
+        for name, attr in (("DSHOW", "CAP_DSHOW"), ("MSMF", "CAP_MSMF")):
+            flag = getattr(cv2, attr, None)
+            if isinstance(flag, int):
+                backends.append((name, flag))
+        if backends:
+            return backends
+    return [("DEFAULT", None)]
+
+
+def _open_video_capture(camera_index: int, backend: int | None) -> Any:
+    if backend is None:
+        return cv2.VideoCapture(camera_index)
+    return cv2.VideoCapture(camera_index, backend)
+
+
+def _release_persistent_camera_locked() -> None:
+    """Releases the cached OpenCV VideoCapture handle (caller holds ``_CAMERA_CAPTURE_LOCK``)."""
+    global _PERSISTENT_CAMERA_CAP, _PERSISTENT_CAMERA_INDEX, _PERSISTENT_CAMERA_BACKEND
+    cap = _PERSISTENT_CAMERA_CAP
+    _PERSISTENT_CAMERA_CAP = None
+    _PERSISTENT_CAMERA_INDEX = None
+    _PERSISTENT_CAMERA_BACKEND = None
+    _ARUCO_CROPPER.clear()
+    if cap is not None:
+        try:
+            cap.release()
+        except (cv2.error, RuntimeError, OSError) as exc:
+            logger.warning(f"Failed to release persistent camera handle cleanly: {exc}")
+
+
+def reset_aruco_homography_cache() -> None:
+    """Clears the cached ArUco perspective transform matrix."""
+    _ARUCO_CROPPER.clear()
+
+
+def close_physical_camera() -> None:
+    """Thread-safely releases any persistent physical camera VideoCapture handle."""
+    if not _CAMERA_CAPTURE_LOCK.acquire(timeout=10.0):
+        logger.warning("Timed out waiting for camera lock while closing persistent camera handle.")
+        return
+    try:
+        _release_persistent_camera_locked()
+    finally:
+        _CAMERA_CAPTURE_LOCK.release()
+
+
+atexit.register(close_physical_camera)
+
+
+def _capture_camera_frame_sync(
+    camera_index: int = 0,
+    aruco_config: ArucoCropConfig | None = None,
+) -> tuple[bytes, tuple[int, int] | None]:
     """Captures a single frame from the physical camera and encodes it as JPEG bytes."""
+    global _PERSISTENT_CAMERA_CAP, _PERSISTENT_CAMERA_INDEX, _PERSISTENT_CAMERA_BACKEND
     if not _CAMERA_CAPTURE_LOCK.acquire(timeout=10.0):
         raise TimeoutError(
             f"Physical camera (index {camera_index}) is busy; timed out waiting for camera lock."
         )
 
+    backends = _camera_capture_backends()
+    tried_backends: list[str] = []
+    opened_any = False
+    frame: Any = None
+    max_attempts = 2
+    deadline = time.monotonic() + 8.0
+
     try:
-        cap = None
-        try:
-            cap = cv2.VideoCapture(camera_index)
-            if cap is None or not cap.isOpened():
-                raise RuntimeError(
-                    f"Physical camera (index {camera_index}) is disconnected, unavailable, or busy."
+        if _PERSISTENT_CAMERA_CAP is not None and _PERSISTENT_CAMERA_INDEX != camera_index:
+            logger.info(
+                f"Physical camera index changed ({_PERSISTENT_CAMERA_INDEX} -> {camera_index}); "
+                "reopening camera handle."
+            )
+            _release_persistent_camera_locked()
+
+        if _PERSISTENT_CAMERA_CAP is not None:
+            reused_cap = _PERSISTENT_CAMERA_CAP
+            reused_backend = _PERSISTENT_CAMERA_BACKEND or "UNKNOWN"
+            try:
+                if reused_cap.isOpened():
+                    opened_any = True
+                    if reused_backend not in tried_backends:
+                        tried_backends.append(reused_backend)
+                    flush_grabs = 1 if reused_backend == "MSMF" else _camera_flush_frames()
+                    if _flush_persistent_camera_locked(reused_cap, flush_grabs, deadline):
+                        ret, candidate = reused_cap.read()
+                        if ret and candidate is not None and getattr(candidate, "size", 1) > 0:
+                            frame = candidate
+            except (cv2.error, RuntimeError, OSError) as exc:
+                logger.warning(
+                    f"Persistent camera handle read failed (index {camera_index}, "
+                    f"backend {reused_backend}): {exc}"
                 )
-            ret, frame = cap.read()
-        finally:
-            if cap is not None:
-                cap.release()
+            if frame is None:
+                logger.warning(
+                    f"Physical camera frame read failed on persistent handle (index "
+                    f"{camera_index}); releasing and reopening."
+                )
+                _release_persistent_camera_locked()
+
+        if frame is None:
+            for attempt in range(max_attempts):
+                if attempt > 0:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.25)
+                for backend_name, backend_flag in backends:
+                    if attempt > 0 and time.monotonic() >= deadline:
+                        break
+                    if backend_name not in tried_backends:
+                        tried_backends.append(backend_name)
+                    cap = None
+                    keep_open = False
+                    try:
+                        cap = _open_video_capture(camera_index, backend_flag)
+                        if cap is None or not cap.isOpened():
+                            continue
+                        opened_any = True
+                        try:
+                            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                        except (cv2.error, AttributeError, TypeError, ValueError):
+                            pass
+
+                        warmup_frames = 1 if backend_name == "MSMF" else _CAMERA_WARMUP_FRAMES
+                        backend_stalled = False
+                        for _ in range(warmup_frames):
+                            if time.monotonic() >= deadline:
+                                backend_stalled = True
+                                break
+                            grab_start = time.monotonic()
+                            if cap.grab():
+                                continue
+                            if backend_name == "MSMF" or (time.monotonic() - grab_start) >= 1.0:
+                                backend_stalled = True
+                                break
+                            time.sleep(0.05)
+                        if backend_stalled:
+                            continue
+
+                        max_reads = 1 if backend_name == "MSMF" else 3
+                        for read_idx in range(max_reads):
+                            read_start = time.monotonic()
+                            ret, candidate = cap.read()
+                            if ret and candidate is not None and getattr(candidate, "size", 1) > 0:
+                                frame = candidate
+                                _PERSISTENT_CAMERA_CAP = cap
+                                _PERSISTENT_CAMERA_INDEX = camera_index
+                                _PERSISTENT_CAMERA_BACKEND = backend_name
+                                keep_open = True
+                                break
+                            if (
+                                (time.monotonic() - read_start) >= 1.0
+                                or time.monotonic() >= deadline
+                            ):
+                                break
+                            if read_idx + 1 < max_reads:
+                                time.sleep(0.05)
+                        if frame is not None:
+                            break
+                    finally:
+                        if cap is not None and not keep_open:
+                            cap.release()
+                if frame is not None:
+                    break
     finally:
         _CAMERA_CAPTURE_LOCK.release()
 
-    if not ret or frame is None or getattr(frame, "size", 1) == 0:
+    if frame is None:
+        backends_desc = ", ".join(tried_backends)
+        if opened_any:
+            raise RuntimeError(
+                f"Physical camera (index {camera_index}) opened but failed to capture a frame "
+                f"(tried backends: {backends_desc}); another application (e.g., LogiTune, "
+                "Teams, or Windows Camera) may be holding the camera exclusively."
+            )
         raise RuntimeError(
-            f"Failed to capture frame from physical camera (index {camera_index}); "
-            "the camera may be disconnected or busy."
+            f"Physical camera (index {camera_index}) is disconnected, unavailable, or busy "
+            f"(tried backends: {backends_desc})."
         )
+
+    if aruco_config is not None:
+        crop_result = _ARUCO_CROPPER.process_frame(
+            frame,
+            aruco_config,
+            camera_index=camera_index,
+        )
+        frame = crop_result.image
 
     encoded, buffer = cv2.imencode(".jpg", frame)
     if not encoded or buffer is None:
@@ -331,11 +725,12 @@ def _capture_camera_frame_sync(camera_index: int = 0) -> tuple[bytes, tuple[int,
 
 async def _capture_camera_screenshot(
     camera_index: int = 0,
+    aruco_config: ArucoCropConfig | None = None,
 ) -> tuple[bytes, tuple[int, int] | None]:
     """Captures a single JPEG frame from the physical camera without blocking the event loop."""
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(_capture_camera_frame_sync, camera_index),
+            asyncio.to_thread(_capture_camera_frame_sync, camera_index, aruco_config),
             timeout=15.0,
         )
     except TimeoutError as exc:
@@ -367,6 +762,8 @@ def _build_context(
 
 
 def _action_result_to_response(res: ActionResult) -> JSONResponse:
+    if not res.ok:
+        logger.error(f"Touch API action '{res.action}' failed: {res.detail or res.message}")
     body = TouchActionResponse(
         ok=res.ok,
         message=res.message,
@@ -393,6 +790,7 @@ def create_touch_api_app(
         "actuator": actuator,
         "controller": controller,
         "ctx": ctx,
+        "last_action_mono": 0.0,
     }
 
     async def _get_actuator() -> AdbActuator:
@@ -408,14 +806,35 @@ def create_touch_api_app(
                 try:
                     w, h = await _query_adb_screen_size(str(default_serial))
                 except (RuntimeError, OSError, ValueError) as exc:
-                    logger.warning(f"Falling back to 1080x2400 screen size: {exc}")
-                    w, h = 1080, 2400
+                    logger.error(
+                        f"Touch API could not query target device '{default_serial}': {exc}"
+                    )
+                    raise RuntimeError(
+                        f"Touch API target device '{default_serial}' is unavailable: {exc}"
+                    ) from exc
                 runtime_ctx = _build_context(device_id=str(default_serial), width=w, height=h)
                 state_holder["ctx"] = runtime_ctx
 
             act = AdbActuator(runtime_ctx, controller=state_holder["controller"])
             state_holder["actuator"] = act
+
+        act_ctx = getattr(act, "ctx", None)
+        act_device = getattr(act_ctx, "device", None) if act_ctx is not None else None
+        if act_device is None:
+            raise RuntimeError("Touch API target device context is not initialized.")
         return act
+
+    def _mark_action_and_respond(res: ActionResult) -> JSONResponse:
+        if res.ok:
+            state_holder["last_action_mono"] = time.monotonic()
+        return _action_result_to_response(res)
+
+    def _action_exception_response(path: str, exc: BaseException) -> JSONResponse:
+        logger.error(f"Touch API POST {path} failed: {exc}")
+        return JSONResponse(
+            TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
+            status_code=500,
+        )
 
     async def health_endpoint(_request: Request) -> JSONResponse:
         current_ctx: ArtemisContext | None = state_holder.get("ctx")
@@ -433,6 +852,13 @@ def create_touch_api_app(
                 camera_index = _physical_camera_index()
             except ValueError:
                 camera_index = None
+        use_aruco = _use_aruco_crop() if use_camera else False
+        aruco_dict: str | None = None
+        if use_aruco:
+            try:
+                aruco_dict = _aruco_crop_config().dict_name
+            except ValueError:
+                aruco_dict = None
         return JSONResponse(
             {
                 "status": "ok",
@@ -440,6 +866,11 @@ def create_touch_api_app(
                 "device": device_info,
                 "screenshot_source": "physical_camera" if use_camera else "adb",
                 "physical_camera_index": camera_index,
+                "aruco_crop_enabled": use_aruco,
+                "aruco_dict": aruco_dict,
+                "aruco_homography_cached": (
+                    _ARUCO_CROPPER.has_cached_homography if use_aruco else False
+                ),
             }
         )
 
@@ -481,9 +912,19 @@ def create_touch_api_app(
         device_id, fallback_w, fallback_h = _resolve_device_info(query_device_id)
 
         if _use_physical_camera():
+            settle_s = _physical_camera_settle_ms() / 1000.0
+            last_action_mono = float(state_holder.get("last_action_mono") or 0.0)
+            if settle_s > 0 and last_action_mono > 0:
+                remaining = settle_s - (time.monotonic() - last_action_mono)
+                if remaining > 0:
+                    await asyncio.sleep(remaining)
             try:
                 camera_index = _physical_camera_index()
-                raw_bytes, dims = await _capture_camera_screenshot(camera_index=camera_index)
+                aruco_config = _aruco_crop_config() if _use_aruco_crop() else None
+                raw_bytes, dims = await _capture_camera_screenshot(
+                    camera_index=camera_index,
+                    aruco_config=aruco_config,
+                )
             except (cv2.error, RuntimeError, OSError, ValueError, TimeoutError) as exc:
                 logger.error(f"GET /screenshot (physical camera) failed: {exc}")
                 return _screenshot_error_response(
@@ -491,10 +932,18 @@ def create_touch_api_app(
                 )
 
             width, height = dims if dims is not None else (fallback_w, fallback_h)
-            message = (
-                f"Captured physical camera screenshot ({width}x{height}, index {camera_index})."
-            )
+            if aruco_config is not None:
+                message = (
+                    f"Captured ArUco-rectified physical camera screenshot ({width}x{height}, "
+                    f"index {camera_index}, dict {aruco_config.dict_name})."
+                )
+            else:
+                message = (
+                    f"Captured physical camera screenshot ({width}x{height}, index {camera_index})."
+                )
         else:
+            if _PERSISTENT_CAMERA_CAP is not None:
+                await asyncio.to_thread(close_physical_camera)
             try:
                 raw_bytes = await _capture_adb_screenshot(device_id)
             except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
@@ -573,12 +1022,9 @@ def create_touch_api_app(
         try:
             act = await _get_actuator()
             res = await act.click(req.nx, req.ny, times=req.times, delay_ms=req.delay_ms)
-            return _action_result_to_response(res)
+            return _mark_action_and_respond(res)
         except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
-            return JSONResponse(
-                TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
-                status_code=500,
-            )
+            return _action_exception_response(request.url.path, exc)
 
     async def tap_sequence_endpoint(request: Request) -> JSONResponse:
         try:
@@ -590,12 +1036,9 @@ def create_touch_api_app(
             act = await _get_actuator()
             points = [(pt.nx, pt.ny) for pt in req.points]
             res = await act.click_sequence(points, delay_ms=req.delay_ms)
-            return _action_result_to_response(res)
+            return _mark_action_and_respond(res)
         except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
-            return JSONResponse(
-                TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
-                status_code=500,
-            )
+            return _action_exception_response(request.url.path, exc)
 
     async def long_press_endpoint(request: Request) -> JSONResponse:
         try:
@@ -606,12 +1049,9 @@ def create_touch_api_app(
         try:
             act = await _get_actuator()
             res = await act.long_press(req.nx, req.ny, duration_ms=req.duration_ms)
-            return _action_result_to_response(res)
+            return _mark_action_and_respond(res)
         except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
-            return JSONResponse(
-                TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
-                status_code=500,
-            )
+            return _action_exception_response(request.url.path, exc)
 
     async def swipe_endpoint(request: Request) -> JSONResponse:
         try:
@@ -626,12 +1066,9 @@ def create_touch_api_app(
                 end=(req.end_nx, req.end_ny),
                 duration_ms=req.duration_ms,
             )
-            return _action_result_to_response(res)
+            return _mark_action_and_respond(res)
         except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
-            return JSONResponse(
-                TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
-                status_code=500,
-            )
+            return _action_exception_response(request.url.path, exc)
 
     async def input_text_endpoint(request: Request) -> JSONResponse:
         try:
@@ -642,12 +1079,9 @@ def create_touch_api_app(
         try:
             act = await _get_actuator()
             res = await act.input_text(req.text)
-            return _action_result_to_response(res)
+            return _mark_action_and_respond(res)
         except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
-            return JSONResponse(
-                TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
-                status_code=500,
-            )
+            return _action_exception_response(request.url.path, exc)
 
     async def focus_and_clear_endpoint(request: Request) -> JSONResponse:
         try:
@@ -658,12 +1092,9 @@ def create_touch_api_app(
         try:
             act = await _get_actuator()
             res = await act.focus_and_clear_text(req.nx, req.ny)
-            return _action_result_to_response(res)
+            return _mark_action_and_respond(res)
         except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
-            return JSONResponse(
-                TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
-                status_code=500,
-            )
+            return _action_exception_response(request.url.path, exc)
 
     async def erase_char_endpoint(request: Request) -> JSONResponse:
         try:
@@ -678,12 +1109,9 @@ def create_touch_api_app(
                 res = await act.erase_one_char()
                 if not res.ok:
                     break
-            return _action_result_to_response(res)
+            return _mark_action_and_respond(res)
         except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
-            return JSONResponse(
-                TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
-                status_code=500,
-            )
+            return _action_exception_response(request.url.path, exc)
 
     async def press_key_endpoint(request: Request) -> JSONResponse:
         try:
@@ -694,12 +1122,9 @@ def create_touch_api_app(
         try:
             act = await _get_actuator()
             res = await act.press_key(req.key)
-            return _action_result_to_response(res)
+            return _mark_action_and_respond(res)
         except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
-            return JSONResponse(
-                TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
-                status_code=500,
-            )
+            return _action_exception_response(request.url.path, exc)
 
     routes = [
         Route("/", health_endpoint, methods=["GET"]),
@@ -714,8 +1139,17 @@ def create_touch_api_app(
         Route("/focus-and-clear", focus_and_clear_endpoint, methods=["POST"]),
         Route("/erase-char", erase_char_endpoint, methods=["POST"]),
         Route("/press-key", press_key_endpoint, methods=["POST"]),
+        Route("/key", press_key_endpoint, methods=["POST"]),
     ]
-    return Starlette(routes=routes)
+
+    @asynccontextmanager
+    async def _lifespan(_app: Starlette) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(close_physical_camera)
+
+    return Starlette(routes=routes, lifespan=_lifespan)
 
 
 app = create_touch_api_app()
@@ -732,9 +1166,13 @@ def main() -> None:
     use_camera = _use_physical_camera()
     if use_camera:
         try:
-            capture_desc = f"physical_camera (index {_physical_camera_index()})"
+            capture_desc = f"physical_camera (index {_physical_camera_index()}"
+            if _use_aruco_crop():
+                cfg = _aruco_crop_config()
+                capture_desc += f", aruco={cfg.dict_name} -> {cfg.output_width}x{cfg.output_height}"
+            capture_desc += ")"
         except ValueError as exc:
-            capture_desc = f"physical_camera (invalid index: {exc})"
+            capture_desc = f"physical_camera (invalid config: {exc})"
     else:
         capture_desc = "adb"
     logger.info(f"Touch API GET /screenshot capture source: {capture_desc}")

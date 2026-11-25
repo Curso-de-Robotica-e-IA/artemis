@@ -16,13 +16,15 @@
 
 import asyncio
 import base64
+import os
 from pathlib import Path
+import re
 from typing import Any, Literal
 
 from adbutils import AdbClient, AdbDevice
-from artemis.clients.http_screenshot import fetch_http_screenshot
+from artemis.clients.http_screenshot import HttpScreenshotError, fetch_http_screenshot
 from artemis.config.paths import get_temp_dir
-from artemis.config.settings import is_vision_only_mode
+from artemis.config.settings import is_physical_camera_enabled, is_vision_only_mode, settings
 from artemis.drivers.base import BaseDeviceDriver, KeyCode, ScreenData, SwipeDirection
 from artemis.toolchain import find_ffmpeg, find_scrcpy
 from artemis.utils.video import build_scrcpy_record_command
@@ -46,6 +48,28 @@ ANDROID_KEYCODE_MAP: dict[str, int] = {
     "volume_up": 24,
     "volume_down": 25,
 }
+
+
+_WM_SIZE_PATTERN = re.compile(r"(\d+)x(\d+)")
+_ADB_SHELL_ERROR_MARKERS = (
+    "securityexception",
+    "permission denied",
+    "inject_events",
+    "inaccessible or not found",
+    "device offline",
+    "device not found",
+    "no devices",
+    "error:",
+    "exception:",
+    "killed",
+)
+
+
+def _is_physical_camera_enabled() -> bool:
+    raw = os.environ.get("USE_PHYSICAL_CAMERA")
+    if raw is not None and raw.strip().strip("\"'"):
+        return raw.strip().strip("\"'").lower() in ("true", "1", "yes", "on")
+    return is_physical_camera_enabled()
 
 
 def _escape_for_adb_text(s: str) -> str:
@@ -86,6 +110,7 @@ class AndroidAdbDriver(BaseDeviceDriver):
         self._ui_adb_client = ui_adb_client
         self._width = width
         self._height = height
+        self._native_dims_resolved = False
         self._device: AdbDevice | None = None
         self._recording_process: asyncio.subprocess.Process | None = None
         self._recording_output_path: Path | None = None
@@ -119,6 +144,61 @@ class AndroidAdbDriver(BaseDeviceDriver):
         if self._ui_adb_client and hasattr(self._ui_adb_client, "disconnect"):
             await asyncio.to_thread(self._ui_adb_client.disconnect)
 
+    def _query_native_screen_size(self) -> tuple[int, int] | None:
+        """Queries the hardware Android display resolution via ``wm size``."""
+        if self._adb_client is None:
+            return None
+        try:
+            device = self.device
+            if device is None:
+                return None
+            output = device.shell("wm size")
+        except (RuntimeError, OSError, ValueError, TypeError) as exc:
+            logger.debug(f"Could not query native screen size via wm size: {exc}")
+            return None
+        matches = _WM_SIZE_PATTERN.findall(str(output))
+        if not matches:
+            return None
+        width_str, height_str = matches[-1]
+        w, h = int(width_str), int(height_str)
+        return (w, h) if w > 0 and h > 0 else None
+
+    def _run_shell_checked(self, cmd: str) -> str:
+        """Executes an ADB shell command and fails on null handles, non-zero exit, or errors."""
+        device = self.device
+        if device is None:
+            raise RuntimeError(f"ADB device handle is None for '{self._device_id}'.")
+
+        logger.info(f"[ADB] {cmd}")
+        if isinstance(device, AdbDevice):
+            res = device.shell2(cmd)
+            returncode = getattr(res, "returncode", 0)
+            output = str(getattr(res, "output", "") or "")
+            stderr = str(getattr(res, "stderr", "") or "")
+            combined = f"{output}\n{stderr}".strip()
+            if isinstance(returncode, int) and returncode != 0:
+                raise RuntimeError(
+                    f"ADB command '{cmd}' exited with status {returncode}: {combined or 'no output'}"
+                )
+            lowered = combined.lower()
+            if any(marker in lowered for marker in _ADB_SHELL_ERROR_MARKERS):
+                raise RuntimeError(f"ADB command '{cmd}' reported error: {combined}")
+            return output
+
+        raw = device.shell(cmd)
+        returncode = getattr(raw, "returncode", None)
+        if isinstance(returncode, int) and returncode != 0:
+            out_text = str(getattr(raw, "output", "") or getattr(raw, "stderr", "") or raw).strip()
+            raise RuntimeError(
+                f"ADB command '{cmd}' exited with status {returncode}: {out_text or 'no output'}"
+            )
+        if isinstance(raw, str):
+            lowered = raw.lower()
+            if any(marker in lowered for marker in _ADB_SHELL_ERROR_MARKERS):
+                raise RuntimeError(f"ADB command '{cmd}' reported error: {raw.strip()}")
+            return raw
+        return ""
+
     async def get_screen_data(self, skip_settling: bool = False) -> ScreenData:
         """Captures screenshot and XML hierarchy concurrently."""
         if not skip_settling:
@@ -132,14 +212,25 @@ class AndroidAdbDriver(BaseDeviceDriver):
         current_package: str | None = None
         current_activity: str | None = None
 
-        http_shot = await fetch_http_screenshot()
+        use_physical_camera = _is_physical_camera_enabled()
+        http_shot = await fetch_http_screenshot(
+            raise_on_error=use_physical_camera,
+            raise_on_server_error=True,
+        )
         if http_shot is not None:
             screenshot_base64 = http_shot.image_base64
             screenshot_bytes = http_shot.image_bytes
-            if http_shot.width > 0:
-                self._width = http_shot.width
-            if http_shot.height > 0:
-                self._height = http_shot.height
+            if not use_physical_camera:
+                if http_shot.width and http_shot.width > 0:
+                    self._width = http_shot.width
+                if http_shot.height and http_shot.height > 0:
+                    self._height = http_shot.height
+            elif not self._native_dims_resolved and self._adb_client is not None:
+                # Never overwrite hardware display dims with physical camera / ArUco crop dims.
+                native_dims = await asyncio.to_thread(self._query_native_screen_size)
+                if native_dims is not None:
+                    self._width, self._height = native_dims
+                self._native_dims_resolved = True
 
         vision_only = is_vision_only_mode()
 
@@ -177,6 +268,11 @@ class AndroidAdbDriver(BaseDeviceDriver):
                 logger.debug(f"Direct ui_adb_client.get_screen_data error: {e}")
 
         if not screenshot_base64 or not isinstance(screenshot_base64, str):
+            if use_physical_camera:
+                raise HttpScreenshotError(
+                    "Physical camera screenshot capture failed: HTTP Touch API GET /screenshot "
+                    "returned no image while USE_PHYSICAL_CAMERA=true."
+                )
             # Fallback for headless testing environments when the Touch API is unavailable
             screenshot_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
             screenshot_bytes = base64.b64decode(screenshot_base64)
@@ -276,8 +372,7 @@ class AndroidAdbDriver(BaseDeviceDriver):
                     taps = [f"input tap {x} {y}"] * times
                     cmd = f" && sleep {delay_ms / 1000.0:.3f} && ".join(taps)
 
-            logger.info(f"[ADB] {cmd}")
-            await asyncio.to_thread(self.device.shell, cmd)
+            await asyncio.to_thread(self._run_shell_checked, cmd)
             return True
         except Exception as e:
             logger.error(f"Tap failed at ({x}, {y}): {e}")
@@ -296,8 +391,7 @@ class AndroidAdbDriver(BaseDeviceDriver):
     ) -> bool:
         try:
             cmd = f"input swipe {start_x} {start_y} {end_x} {end_y} {duration_ms}"
-            logger.info(f"[ADB] {cmd}")
-            await asyncio.to_thread(self.device.shell, cmd)
+            await asyncio.to_thread(self._run_shell_checked, cmd)
             return True
         except Exception as e:
             logger.error(f"Swipe failed from ({start_x},{start_y}) to ({end_x},{end_y}): {e}")
@@ -408,7 +502,7 @@ class AndroidAdbDriver(BaseDeviceDriver):
                 key_name = str(key).lower().replace("keycode.", "")
                 keycode_val = ANDROID_KEYCODE_MAP.get(key_name, key)
 
-            await asyncio.to_thread(self.device.shell, f"input keyevent {keycode_val}")
+            await asyncio.to_thread(self._run_shell_checked, f"input keyevent {keycode_val}")
             return True
         except Exception as e:
             logger.error(f"Press key failed for '{key}': {e}")

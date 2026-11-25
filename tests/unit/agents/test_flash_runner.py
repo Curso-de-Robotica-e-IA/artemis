@@ -47,8 +47,17 @@ def mock_context():
     return ctx
 
 
-def test_flash_runner_tools_initialization(mock_context):
-    """Verify FlashRunner gathers correct active tools."""
+def test_flash_runner_tools_initialization(mock_context, monkeypatch):
+    """Verify FlashRunner gathers correct active tools in standard ADB mode."""
+    from artemis.config.settings import settings
+
+    monkeypatch.setenv("USE_PHYSICAL_CAMERA", "false")
+    monkeypatch.delenv("RFNIT_PURE_VISUAL_INPUT", raising=False)
+    monkeypatch.delenv("PURE_VISUAL_INPUT", raising=False)
+    monkeypatch.delenv("DISABLE_ADB_LAUNCH_APP", raising=False)
+    monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", False)
+    monkeypatch.setattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
+    monkeypatch.setattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
     with patch("artemis.controllers.unified_controller.get_driver"):
         runner = FlashRunner(mock_context, goal="Test Open Settings")
         tools = runner._get_tools()
@@ -58,6 +67,7 @@ def test_flash_runner_tools_initialization(mock_context):
         assert "click_sequence" in tool_names
         assert "swipe" in tool_names
         assert "input_text" in tool_names
+        assert "manage_app" in tool_names
         assert "ask_explorer" in tool_names
         assert "report_task_status" in tool_names
         # Validator's report_failure_analysis should NOT be in FlashRunner
@@ -67,6 +77,38 @@ def test_flash_runner_tools_initialization(mock_context):
         assert "read_note" not in tool_names
         assert "list_notes" not in tool_names
         assert tool_names[:2] == ["click", "click_sequence"]
+
+
+def test_flash_runner_pure_visual_input_mode_hides_launch_and_input_text_and_teaches_keyboard(
+    mock_context, monkeypatch
+):
+    """In physical camera mode, manage_app & input_text are omitted and virtual keyboard typing is taught."""
+    from artemis.config.settings import settings
+
+    monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
+    monkeypatch.delenv("RFNIT_PURE_VISUAL_INPUT", raising=False)
+    monkeypatch.delenv("DISABLE_ADB_LAUNCH_APP", raising=False)
+    monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", True)
+    monkeypatch.setattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
+    monkeypatch.setattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
+    with patch("artemis.controllers.unified_controller.get_driver"):
+        runner = FlashRunner(mock_context, goal="Open Spotify and search Lo-Fi")
+        tools = runner._get_tools()
+
+        tool_names = [t.name for t in tools]
+        assert "manage_app" not in tool_names
+        assert "input_text" not in tool_names
+        assert {"click", "click_sequence", "swipe", "press_key"} <= set(tool_names)
+
+        prompt = runner._render_system_prompt(tools)
+        assert "**App Launching**" not in prompt
+        assert "`manage_app`" not in prompt
+        assert "`input_text`" not in prompt
+        assert "**Visual Navigation Only**" in prompt
+        assert "**On-Screen Virtual Keyboard Typing**" in prompt
+        assert "tap each character key individually one by one on the virtual keyboard" in prompt
+        assert "Prefer tapping one character key per turn" in prompt
+        assert "Never end a turn with only text announcing what you are going to type" in prompt
 
 
 # --- Post-action screenshot fallback (failed action / unknown tool) ----------------
@@ -556,3 +598,203 @@ async def test_final_report_persists_native_thinking(mock_context):
     assert kwargs["operator_raw_thinking"] == "final text"
     assert kwargs["operator_native_thinking"] == "native summary"
     assert isinstance(messages[-1], ToolMessage)
+
+
+@pytest.mark.asyncio
+async def test_flash_runner_nudges_pure_visual_text_only_typing_intent_and_continues(
+    mock_context, monkeypatch
+):
+    """Text-only virtual keyboard narration in pure visual mode must nudge and continue to tap keys."""
+    from langchain_core.messages import AIMessage
+    from artemis.agents.flash.runner import _PURE_VISUAL_NO_TOOL_CALL_NOTICE
+    from artemis.config.settings import settings
+    from artemis.graph.state import State
+
+    monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
+    monkeypatch.delenv("RFNIT_PURE_VISUAL_INPUT", raising=False)
+    monkeypatch.delenv("DISABLE_ADB_LAUNCH_APP", raising=False)
+    monkeypatch.setenv("VISION_ONLY_MODE", "true")
+    monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", True)
+    monkeypatch.setattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
+    monkeypatch.setattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
+    monkeypatch.setattr(settings, "VISION_ONLY_MODE", True)
+
+    seen_tail_texts: list[list[str]] = []
+    responses = iter(
+        [
+            AIMessage(
+                content=(
+                    "The search field is active with the cursor ready. Now I'll type 'youtube' "
+                    "using the virtual keyboard. Let me type each letter in sequence."
+                ),
+                tool_calls=[],
+            ),
+            AIMessage(
+                content="Tapping key 'y'.",
+                tool_calls=[
+                    {
+                        "name": "click",
+                        "args": {"target": [550, 680], "target_description": "key y"},
+                        "id": "tc_y",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="Finished.",
+                tool_calls=[
+                    {
+                        "name": "report_task_status",
+                        "args": {"status": "completed", "explanation": "Typed query"},
+                        "id": "tc_done",
+                    }
+                ],
+            ),
+        ]
+    )
+
+    async def _fake_invoke(llm, current_tools, messages):
+        seen_tail_texts.append(
+            [b.get("text", "") for b in messages[-1].content if b.get("type") == "text"]
+        )
+        return next(responses)
+
+    with (
+        patch("artemis.controllers.unified_controller.get_driver"),
+        patch(
+            "artemis.agents.flash.runner.capture_screenshot_and_parse_ui",
+            AsyncMock(return_value=("shot.jpg", b"IMG", "")),
+        ),
+    ):
+        runner = FlashRunner(mock_context, goal="Search youtube on virtual keyboard", max_turns=0)
+        runner._init_llm = Mock(return_value=Mock())
+        runner._invoke_model = AsyncMock(side_effect=_fake_invoke)
+        runner.executor.execute = AsyncMock(
+            return_value=ToolExecutionResult(
+                tool_call_id="tc_y",
+                tool_name="click",
+                status="success",
+                text_summary="Tapped at [550, 680] (normalized).",
+            )
+        )
+        runner._capture_post_screenshot = AsyncMock(return_value=b"POST_IMG")
+        result = await runner.run(State(initial_goal="Search youtube on virtual keyboard"))
+
+    assert result == {"status": "completed", "explanation": "Typed query"}
+    assert runner._invoke_model.await_count == 3
+    assert _PURE_VISUAL_NO_TOOL_CALL_NOTICE in seen_tail_texts[1]
+    runner.executor.execute.assert_awaited_once()
+    assert runner.executor.execute.call_args.args[0] == "click"
+    assert runner.executor.execute.call_args.args[1]["target"] == [550, 680]
+
+
+@pytest.mark.asyncio
+async def test_flash_runner_recovers_from_mid_stream_llm_timeout_and_executes_key_tap(
+    mock_context, monkeypatch
+):
+    """A single mid-stream LLM TimeoutError retries with a recovery notice instead of aborting."""
+    from langchain_core.messages import AIMessage
+    from artemis.agents.flash.runner import _LLM_TIMEOUT_RETRY_NOTICE
+    from artemis.config.settings import settings
+    from artemis.graph.state import State
+
+    monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
+    monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", True)
+
+    seen_tail_texts: list[list[str]] = []
+    attempt = 0
+
+    async def _recover_after_timeout(llm, current_tools, messages):
+        nonlocal attempt
+        attempt += 1
+        seen_tail_texts.append(
+            [b.get("text", "") for b in messages[-1].content if b.get("type") == "text"]
+        )
+        if attempt == 1:
+            raise TimeoutError("LLM call timed out after 180 seconds.")
+        if attempt == 2:
+            return AIMessage(
+                content="Tapping key 'y'.",
+                tool_calls=[
+                    {
+                        "name": "click",
+                        "args": {"target": [550, 680], "target_description": "key y"},
+                        "id": "tc_y",
+                    }
+                ],
+            )
+        return AIMessage(
+            content="Done.",
+            tool_calls=[
+                {
+                    "name": "report_task_status",
+                    "args": {"status": "completed", "explanation": "done"},
+                    "id": "tc_done",
+                }
+            ],
+        )
+
+    with (
+        patch("artemis.controllers.unified_controller.get_driver"),
+        patch(
+            "artemis.agents.flash.runner.capture_screenshot_and_parse_ui",
+            AsyncMock(return_value=("shot.jpg", b"IMG", "")),
+        ),
+    ):
+        runner = FlashRunner(mock_context, goal="Type y", max_turns=0)
+        runner._init_llm = Mock(return_value=Mock())
+        runner._invoke_model = AsyncMock(side_effect=_recover_after_timeout)
+        runner.executor.execute = AsyncMock(
+            return_value=ToolExecutionResult(
+                tool_call_id="tc_y",
+                tool_name="click",
+                status="success",
+                text_summary="Tapped at [550, 680] (normalized).",
+            )
+        )
+        runner._capture_post_screenshot = AsyncMock(return_value=b"POST_IMG")
+        result = await runner.run(State(initial_goal="Type y"))
+
+    assert result == {"status": "completed", "explanation": "done"}
+    assert attempt == 3
+    assert _LLM_TIMEOUT_RETRY_NOTICE in seen_tail_texts[1]
+    runner.executor.execute.assert_awaited_once()
+
+    # Three consecutive TimeoutErrors exceed retry budget and propagate cleanly.
+    with (
+        patch("artemis.controllers.unified_controller.get_driver"),
+        patch(
+            "artemis.agents.flash.runner.capture_screenshot_and_parse_ui",
+            AsyncMock(return_value=("shot.jpg", b"IMG", "")),
+        ),
+    ):
+        failing_runner = FlashRunner(mock_context, goal="Type y", max_turns=0)
+        failing_runner._init_llm = Mock(return_value=Mock())
+        failing_runner._invoke_model = AsyncMock(side_effect=TimeoutError("stalled"))
+        with pytest.raises(TimeoutError, match="stalled"):
+            await failing_runner.run(State(initial_goal="Type y"))
+        assert failing_runner._invoke_model.await_count == 3
+
+
+def test_flash_runner_disables_contending_local_ollama_summarizer_and_extends_timeout(
+    mock_context, monkeypatch
+):
+    """Background summarizer is paused when sharing local ollama/vllm unless explicitly overridden."""
+    monkeypatch.delenv("ARTEMIS_STEP_SUMMARIZER", raising=False)
+    monkeypatch.delenv("STEP_SUMMARIZER", raising=False)
+    monkeypatch.delenv("ARTEMIS_FLASH_LLM_TIMEOUT", raising=False)
+    mock_context.llm_config.default = SimpleNamespace(provider="ollama")
+
+    with patch("artemis.controllers.unified_controller.get_driver"):
+        runner_local = FlashRunner(mock_context, goal="g")
+        assert runner_local.summarizer is None
+
+        monkeypatch.setenv("ARTEMIS_STEP_SUMMARIZER", "true")
+        runner_override = FlashRunner(mock_context, goal="g")
+        assert runner_override.summarizer is not None
+
+    ollama_llm = SimpleNamespace(endpoint=SimpleNamespace(provider="ollama"))
+    vllm_llm = SimpleNamespace(endpoint=SimpleNamespace(provider="vllm"))
+    google_llm = SimpleNamespace(endpoint=SimpleNamespace(provider="google"))
+    assert FlashRunner._resolve_hard_timeout(ollama_llm) == 300.0
+    assert FlashRunner._resolve_hard_timeout(vllm_llm) == 300.0
+    assert FlashRunner._resolve_hard_timeout(google_llm) == 180.0

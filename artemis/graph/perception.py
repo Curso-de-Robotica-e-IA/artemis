@@ -18,6 +18,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from artemis.config.settings import is_physical_camera_enabled
 from artemis.context import ArtemisContext
 from artemis.controllers.unified_controller import UnifiedMobileController
 from artemis.data_engine.trace import trace
@@ -163,11 +164,20 @@ async def perception_node(state: State, ctx: ArtemisContext) -> dict:
 
     latest_screenshot_bytes = base64.b64decode(latest_screenshot_b64)
 
-    # Update context device dimensions dynamically
+    # Update context device dimensions dynamically (preserve hardware panel dims in camera mode)
     if ctx.device:
-        ctx.device.device_width = device_data.width
-        ctx.device.device_height = device_data.height
-        logger.info(f"Updated context device dimensions: {device_data.width}x{device_data.height}")
+        existing_w = getattr(ctx.device, "device_width", 0)
+        existing_h = getattr(ctx.device, "device_height", 0)
+        has_native_dims = (
+            isinstance(existing_w, int)
+            and isinstance(existing_h, int)
+            and existing_w > 0
+            and existing_h > 0
+        )
+        if not is_physical_camera_enabled() or not has_native_dims:
+            ctx.device.device_width = device_data.width
+            ctx.device.device_height = device_data.height
+            logger.info(f"Updated context device dimensions: {device_data.width}x{device_data.height}")
 
     # 3. Perform OCR (if configured, else fallback to pure XML layout)
     ocr_results = []

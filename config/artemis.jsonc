@@ -140,6 +140,8 @@
       // Summarizes intermediate steps in background without blocking the runner,
       // replacing images only after strictly objective, high-density summaries are ready.
       "step_summarizer": {
+        "provider": "ollama",
+        "model": "ornith-1.5:35b",
         "enabled": true, // Whether background step summarization is active
         "prune_history_xml": true // Prune outdated heavy XML trees from historical steps
       }

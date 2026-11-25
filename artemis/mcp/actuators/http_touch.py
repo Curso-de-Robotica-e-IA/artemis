@@ -22,11 +22,16 @@ from typing import Any
 import httpx
 
 from artemis.clients.http_screenshot import fetch_http_screenshot
-from artemis.config.settings import is_vision_only_mode, settings
+from artemis.config.settings import (
+    is_physical_camera_enabled,
+    is_pure_visual_input_mode,
+    is_vision_only_mode,
+    settings,
+)
 from artemis.context import ArtemisContext
 from artemis.controllers.device_controller import ScreenDataResponse
 from artemis.controllers.unified_controller import UnifiedMobileController
-from artemis.mcp.action_types import ActionResult
+from artemis.mcp.action_types import ActionCode, ActionResult
 from artemis.mcp.actuators.adb import AdbActuator
 from third_party.mobile_use.utils.logger import get_logger
 
@@ -110,11 +115,24 @@ class HttpTouchActuator(AdbActuator):
             message = str(data.get("message", ""))
             error = data.get("error")
             if ok:
-                return ActionResult.success(
+                res = ActionResult.success(
                     action=action_name,
                     message=message or f"Action {action_name} succeeded.",
                     detail=error,
                 )
+                screen_w = data.get("screen_width")
+                screen_h = data.get("screen_height")
+                if (
+                    isinstance(screen_w, int)
+                    and not isinstance(screen_w, bool)
+                    and screen_w > 0
+                    and isinstance(screen_h, int)
+                    and not isinstance(screen_h, bool)
+                    and screen_h > 0
+                ):
+                    object.__setattr__(res, "screen_width", screen_w)
+                    object.__setattr__(res, "screen_height", screen_h)
+                return res
             return ActionResult.failure(
                 action=action_name,
                 message=message or (error or f"HTTP {response.status_code}"),
@@ -156,6 +174,12 @@ class HttpTouchActuator(AdbActuator):
                 self._synced_devices_by_url[self.base_url] = target_device_id
             if self.ctx and self.ctx.device:
                 self.ctx.device.device_id = target_device_id
+                screen_w = getattr(res, "screen_width", None)
+                screen_h = getattr(res, "screen_height", None)
+                if isinstance(screen_w, int) and screen_w > 0:
+                    self.ctx.device.device_width = screen_w
+                if isinstance(screen_h, int) and screen_h > 0:
+                    self.ctx.device.device_height = screen_h
         return res
 
     async def click(
@@ -242,6 +266,13 @@ class HttpTouchActuator(AdbActuator):
         target: tuple[int, int] | None = None,
         clear_exist: bool = True,
     ) -> ActionResult:
+        if is_pure_visual_input_mode():
+            return ActionResult.failure(
+                "input_text",
+                "Direct ADB text injection is disabled in pure visual input mode. Tap the "
+                "search/input field and tap each letter key individually on the on-screen keyboard.",
+                code=ActionCode.UNSUPPORTED,
+            )
         if err := await self._ensure_device_configured():
             return err
         coords = None
@@ -303,8 +334,13 @@ class HttpTouchActuator(AdbActuator):
         if payload is None:
             return "", fallback_w, fallback_h
 
-        width = payload.width if payload.width > 0 else fallback_w
-        height = payload.height if payload.height > 0 else fallback_h
+        width = payload.width if payload.width is not None and payload.width > 0 else fallback_w
+        height = payload.height if payload.height is not None and payload.height > 0 else fallback_h
+
+        if is_physical_camera_enabled():
+            # Preserve hardware panel resolution in ctx.device so normalized->pixel scaling
+            # uses real Android screen coordinates, not cropped/camera frame dimensions.
+            return payload.image_base64, fallback_w, fallback_h
 
         if self.ctx and self.ctx.device:
             self.ctx.device.device_width = width

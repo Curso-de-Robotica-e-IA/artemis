@@ -193,3 +193,23 @@ def test_flash_without_wait_for_delay_drops_timed_waiting():
     assert "**Timed Waiting & Transitions**" not in out
     assert not _tool_refs(out, "wait_for_delay")
     assert "**State Drift & Progression Tolerance**" in out
+
+
+def test_flash_without_manage_app_and_input_text_teaches_visual_keyboard_typing():
+    out = _render_flash(frozenset({"click", "click_sequence", "swipe", "press_key"}))
+    assert "**Visual Navigation Only**" in out
+    assert "**On-Screen Virtual Keyboard Typing**" in out
+    assert not _tool_refs(out, "manage_app")
+    assert not _tool_refs(out, "input_text")
+
+
+def test_operator_prompt_pure_visual_mode_teaches_keyboard_typing_without_leaking_removed_tools():
+    template = load_operator_prompts()["main_template"]
+    out = apply_operator_prompt_contract(
+        template,
+        available_tools=OPERATOR_PROMPT_TOOLSET - {"manage_app", "input_text"},
+    )
+    assert "**Visual Navigation Only**" in out
+    assert "**On-Screen Virtual Keyboard Typing**" in out
+    assert not _tool_refs(out, "manage_app")
+    assert not _tool_refs(out, "input_text")

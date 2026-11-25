@@ -430,6 +430,28 @@ class VisualStepSummarizer(StepMemoryService):
         except Exception as de_err:
             logger.debug(f"DataEngine summary status update skipped: {de_err}")
 
+    def _resolve_attempt_timeout(self) -> float:
+        """Returns the per-attempt VLM timeout, giving local GPU endpoints extra headroom."""
+        raw_override = (os.environ.get("ARTEMIS_STEP_SUMMARIZER_TIMEOUT") or "").strip()
+        if raw_override:
+            try:
+                parsed = float(raw_override)
+                if parsed > 0:
+                    return parsed
+            except ValueError:
+                pass
+        endpoint = getattr(self._llm, "endpoint", None)
+        raw_provider = getattr(endpoint, "provider", None)
+        provider_name = ""
+        provider_val = getattr(raw_provider, "value", None)
+        if isinstance(raw_provider, str):
+            provider_name = raw_provider.strip().lower()
+        elif isinstance(provider_val, str):
+            provider_name = provider_val.strip().lower()
+        if provider_name in ("ollama", "vllm"):
+            return 90.0
+        return 25.0
+
     async def _attempt(self, key: JobKey) -> bool:
         """Execute one lightweight VLM attempt for a step transition."""
         input_data = self._step_inputs.get(key)
@@ -516,7 +538,9 @@ class VisualStepSummarizer(StepMemoryService):
                 HumanMessage(content=content_blocks),
             ]
 
-            response = await asyncio.wait_for(self._llm.ainvoke(messages), timeout=25.0)
+            response = await asyncio.wait_for(
+                self._llm.ainvoke(messages), timeout=self._resolve_attempt_timeout()
+            )
             self._meter_lens_call(response)
             summary_raw = response.content if isinstance(response.content, str) else ""
             if isinstance(response.content, list):
@@ -563,7 +587,9 @@ class VisualStepSummarizer(StepMemoryService):
                 return True
 
         except Exception as e:
+            err_detail = str(e) or type(e).__name__
             logger.warning(
-                f"VisualStepSummarizer: Error generating summary for step {step_number}: {e}"
+                f"VisualStepSummarizer: Error generating summary for step {step_number}: "
+                f"{err_detail}"
             )
         return False

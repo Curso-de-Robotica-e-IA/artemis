@@ -18,7 +18,7 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
-from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 from artemis.config.constants import (
@@ -73,6 +73,10 @@ def _load_dotenv_candidates() -> None:
         seen.add(resolved)
         load_dotenv(dotenv_path=candidate, override=False, verbose=True)
 
+
+# Keys already present in the process environment before loading .env files, so
+# explicit process/CLI overrides retain precedence even if .env is reloaded later.
+PROCESS_ENV_KEYS: frozenset[str] = frozenset(os.environ.keys())
 
 # Installed wheels load .env from the user directory, outside site-packages.
 _load_dotenv_candidates()
@@ -210,6 +214,176 @@ class Settings(BaseSettings):
         cleaned = str(v).strip().strip("\"'")
         if not cleaned:
             return 0
+        return int(cleaned)
+
+    USE_ARUCO_CROP: bool = Field(
+        default=False,
+        description=(
+            "If True, physical camera screenshots apply ArUco 4-corner perspective correction "
+            "and screen cropping."
+        ),
+    )
+
+    @field_validator("USE_ARUCO_CROP", mode="before")
+    @classmethod
+    def _parse_use_aruco_crop(cls, v: object) -> bool:
+        if isinstance(v, bool):
+            return v
+        if v is None:
+            return False
+        return str(v).strip().strip("\"'").lower() in ("true", "1", "yes", "on")
+
+    ARUCO_DICT: str = Field(
+        default="DICT_6X6_250",
+        description=(
+            "OpenCV ArUco dictionary name used when USE_ARUCO_CROP=true "
+            "(e.g., DICT_4X4_50, DICT_5X5_100, DICT_6X6_250, DICT_APRILTAG_36h11)."
+        ),
+    )
+
+    @field_validator("ARUCO_DICT", mode="before")
+    @classmethod
+    def _parse_aruco_dict(cls, v: object) -> str:
+        if v is None:
+            return "DICT_6X6_250"
+        cleaned = str(v).strip().strip("\"'")
+        return cleaned or "DICT_6X6_250"
+
+    ARUCO_OUTPUT_WIDTH: int = Field(
+        default=720,
+        gt=0,
+        description="Target rectified output width in pixels before ARUCO_CROP_* trimming.",
+    )
+    ARUCO_OUTPUT_HEIGHT: int = Field(
+        default=1600,
+        gt=0,
+        description="Target rectified output height in pixels before ARUCO_CROP_* trimming.",
+    )
+
+    @field_validator("ARUCO_OUTPUT_WIDTH", "ARUCO_OUTPUT_HEIGHT", mode="before")
+    @classmethod
+    def _parse_aruco_output_dim(cls, v: object, info: ValidationInfo) -> int:
+        default_dim = 720 if info.field_name == "ARUCO_OUTPUT_WIDTH" else 1600
+        if v is None:
+            return default_dim
+        if isinstance(v, bool):
+            raise ValueError(f"{info.field_name} must be a positive integer.")
+        if isinstance(v, int):
+            return v
+        cleaned = str(v).strip().strip("\"'")
+        if not cleaned:
+            return default_dim
+        return int(cleaned)
+
+    ARUCO_CROP_TOP: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=0.45,
+        description="Normalized top margin (0.0-0.45) trimmed after ArUco perspective warp.",
+    )
+    ARUCO_CROP_BOTTOM: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=0.45,
+        description="Normalized bottom margin (0.0-0.45) trimmed after ArUco perspective warp.",
+    )
+    ARUCO_CROP_LEFT: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=0.45,
+        description="Normalized left margin (0.0-0.45) trimmed after ArUco perspective warp.",
+    )
+    ARUCO_CROP_RIGHT: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=0.45,
+        description="Normalized right margin (0.0-0.45) trimmed after ArUco perspective warp.",
+    )
+
+    @field_validator(
+        "ARUCO_CROP_TOP",
+        "ARUCO_CROP_BOTTOM",
+        "ARUCO_CROP_LEFT",
+        "ARUCO_CROP_RIGHT",
+        mode="before",
+    )
+    @classmethod
+    def _parse_aruco_crop_margin(cls, v: object, info: ValidationInfo) -> float:
+        if v is None:
+            return 0.0
+        if isinstance(v, bool):
+            raise ValueError(f"{info.field_name} must be a float between 0.0 and 0.45.")
+        if isinstance(v, (int, float)):
+            return float(v)
+        cleaned = str(v).strip().strip("\"'")
+        if not cleaned:
+            return 0.0
+        return float(cleaned)
+
+    RFNIT_PURE_VISUAL_INPUT: bool | None = Field(
+        default=None,
+        validation_alias=AliasChoices("RFNIT_PURE_VISUAL_INPUT", "PURE_VISUAL_INPUT"),
+        description=(
+            "If True, disables ADB app launch (manage_app) and direct ADB text injection "
+            "(input_text), enforcing visual navigation and letter-by-letter on-screen virtual "
+            "keyboard typing. If unset (None), automatically follows USE_PHYSICAL_CAMERA."
+        ),
+    )
+    DISABLE_ADB_LAUNCH_APP: bool | None = Field(
+        default=None,
+        description=(
+            "If True, disables ADB manage_app shortcuts. If unset (None), follows "
+            "RFNIT_PURE_VISUAL_INPUT."
+        ),
+    )
+
+    @field_validator("RFNIT_PURE_VISUAL_INPUT", "DISABLE_ADB_LAUNCH_APP", mode="before")
+    @classmethod
+    def _parse_optional_bool_flag(cls, v: object, info: ValidationInfo) -> bool | None:
+        if v is None:
+            return None
+        if isinstance(v, bool):
+            return v
+        cleaned = str(v).strip().strip("\"'").lower()
+        if not cleaned:
+            return None
+        if cleaned in ("true", "1", "yes", "on"):
+            return True
+        if cleaned in ("false", "0", "no", "off"):
+            return False
+        raise ValueError(f"{info.field_name} must be a boolean value or empty.")
+
+    PHYSICAL_CAMERA_FLUSH_FRAMES: int = Field(
+        default=6,
+        ge=1,
+        le=30,
+        description=(
+            "Number of buffered frames to flush from the persistent OpenCV VideoCapture "
+            "before capturing the live frame."
+        ),
+    )
+    PHYSICAL_CAMERA_SETTLE_MS: int = Field(
+        default=500,
+        ge=0,
+        description=(
+            "Minimum post-action settling delay in milliseconds when USE_PHYSICAL_CAMERA=true "
+            "so UI transitions and USB camera frames reflect the latest screen."
+        ),
+    )
+
+    @field_validator("PHYSICAL_CAMERA_FLUSH_FRAMES", "PHYSICAL_CAMERA_SETTLE_MS", mode="before")
+    @classmethod
+    def _parse_camera_runtime_int(cls, v: object, info: ValidationInfo) -> int:
+        default_val = 6 if info.field_name == "PHYSICAL_CAMERA_FLUSH_FRAMES" else 500
+        if v is None:
+            return default_val
+        if isinstance(v, bool):
+            raise ValueError(f"{info.field_name} must be an integer.")
+        if isinstance(v, int):
+            return v
+        cleaned = str(v).strip().strip("\"'")
+        if not cleaned:
+            return default_val
         return int(cleaned)
 
     # UI hierarchy backend: "auto" = Accessibility Helper with UIAutomator2
@@ -507,6 +681,19 @@ if settings.DATA_ENGINE_DB_PATH:
     os.environ[ENV_DATA_ENGINE_DB_PATH] = str(settings.DATA_ENGINE_DB_PATH)
 
 
+def _parse_env_bool(value: str | None) -> bool | None:
+    if value is None:
+        return None
+    cleaned = value.strip().strip("\"'").lower()
+    if not cleaned:
+        return None
+    if cleaned in ("true", "1", "yes", "on"):
+        return True
+    if cleaned in ("false", "0", "no", "off"):
+        return False
+    return None
+
+
 def is_vision_only_mode() -> bool:
     """Check if VISION_ONLY_MODE is enabled via settings or environment."""
     if hasattr(settings, "VISION_ONLY_MODE") and settings.VISION_ONLY_MODE:
@@ -515,3 +702,57 @@ def is_vision_only_mode() -> bool:
     if val is not None:
         return val.strip().lower() in ("true", "1", "yes", "on")
     return bool(getattr(settings, "VISION_ONLY_MODE", False))
+
+
+def is_physical_camera_enabled() -> bool:
+    """Returns whether USE_PHYSICAL_CAMERA is active via env or settings."""
+    env_flag = _parse_env_bool(os.environ.get("USE_PHYSICAL_CAMERA"))
+    if env_flag is not None:
+        return env_flag
+    return bool(getattr(settings, "USE_PHYSICAL_CAMERA", False))
+
+
+def is_pure_visual_input_mode() -> bool:
+    """Returns whether RFNIT pure visual input mode is active.
+
+    Checks ``RFNIT_PURE_VISUAL_INPUT`` / ``PURE_VISUAL_INPUT`` in env, then
+    ``settings.RFNIT_PURE_VISUAL_INPUT``; when unset (``None``), follows
+    :func:`is_physical_camera_enabled`.
+    """
+    for key in ("RFNIT_PURE_VISUAL_INPUT", "PURE_VISUAL_INPUT"):
+        env_flag = _parse_env_bool(os.environ.get(key))
+        if env_flag is not None:
+            return env_flag
+    configured = getattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
+    if configured is not None:
+        return bool(configured)
+    return is_physical_camera_enabled()
+
+
+def is_adb_launch_app_disabled() -> bool:
+    """Returns whether ADB ``manage_app`` launch/stop shortcuts are disabled.
+
+    Checks ``DISABLE_ADB_LAUNCH_APP`` in env, then
+    ``settings.DISABLE_ADB_LAUNCH_APP``; when unset (``None``), follows
+    :func:`is_pure_visual_input_mode`.
+    """
+    env_flag = _parse_env_bool(os.environ.get("DISABLE_ADB_LAUNCH_APP"))
+    if env_flag is not None:
+        return env_flag
+    configured = getattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
+    if configured is not None:
+        return bool(configured)
+    return is_pure_visual_input_mode()
+
+
+def get_physical_camera_settle_ms() -> int:
+    """Returns the post-action settle delay (ms) for physical camera captures."""
+    raw = os.environ.get("PHYSICAL_CAMERA_SETTLE_MS")
+    if raw is not None:
+        cleaned = raw.strip().strip("\"'")
+        if cleaned:
+            try:
+                return max(0, int(cleaned))
+            except ValueError:
+                pass
+    return max(0, int(getattr(settings, "PHYSICAL_CAMERA_SETTLE_MS", 500)))

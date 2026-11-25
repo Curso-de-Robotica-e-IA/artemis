@@ -173,8 +173,18 @@ class ActionSession:
     async def observe(self, settle_ms: int | None = None, include_image: bool = False) -> ObserveResult:
         """Captures and indexes the current screen via the internal observe tool."""
         if settle_ms is None:
-            from artemis.config.settings import settings
-            settle_ms = settings.ARTEMIS_SETTLE_MS
+            from artemis.config.settings import (
+                get_physical_camera_settle_ms,
+                is_physical_camera_enabled,
+                settings,
+            )
+
+            base_settle = settings.ARTEMIS_SETTLE_MS
+            settle_ms = (
+                max(base_settle, get_physical_camera_settle_ms())
+                if is_physical_camera_enabled()
+                else base_settle
+            )
         result = await self.call_raw(
             "observe_screen", {"settle_ms": settle_ms, "include_image": include_image}
         )

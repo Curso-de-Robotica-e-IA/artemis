@@ -25,7 +25,11 @@ import base64
 import time
 
 from artemis.config import get_temp_dir
-from artemis.config.settings import settings
+from artemis.config.settings import (
+    get_physical_camera_settle_ms,
+    is_physical_camera_enabled,
+    settings,
+)
 from artemis.context import ArtemisContext
 from artemis.controllers.unified_controller import UnifiedMobileController
 from artemis.mcp.action_types import ActionCode, ObserveResult
@@ -57,7 +61,12 @@ async def observe(
     screenshot with ``hierarchy_ok=False``.
     """
     if settle_ms is None:
-        settle_ms = settings.ARTEMIS_SETTLE_MS
+        base_settle = settings.ARTEMIS_SETTLE_MS
+        settle_ms = (
+            max(base_settle, get_physical_camera_settle_ms())
+            if is_physical_camera_enabled()
+            else base_settle
+        )
 
     try:
         if settle_ms > 0:
@@ -89,11 +98,23 @@ async def observe(
     width = height = None
     try:
         xml_hierarchy = device_data.elements
-        width = device_data.width or 1080
-        height = device_data.height or 2400
-        if ctx.device:
-            ctx.device.device_width = width
-            ctx.device.device_height = height
+        preserve_native_dims = (
+            is_physical_camera_enabled()
+            and ctx.device is not None
+            and isinstance(getattr(ctx.device, "device_width", None), int)
+            and isinstance(getattr(ctx.device, "device_height", None), int)
+            and ctx.device.device_width > 0
+            and ctx.device.device_height > 0
+        )
+        if preserve_native_dims and ctx.device is not None:
+            width = ctx.device.device_width
+            height = ctx.device.device_height
+        else:
+            width = device_data.width or 1080
+            height = device_data.height or 2400
+            if ctx.device:
+                ctx.device.device_width = width
+                ctx.device.device_height = height
 
         if xml_hierarchy:
             xml_hierarchy = filter_ui_hierarchy(

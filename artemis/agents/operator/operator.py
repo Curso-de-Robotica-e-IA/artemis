@@ -166,6 +166,10 @@ class OperatorNode:
         default AdbActuator implements everything), so behavior is unchanged until a
         partial backend is actually installed.
         """
+        from artemis.config.settings import (
+            is_adb_launch_app_disabled,
+            is_pure_visual_input_mode,
+        )
         from artemis.mcp.action_manifest import (
             OPTIONAL_ACTIONS,
             REQUIRED_ACTIONS,
@@ -181,7 +185,14 @@ class OperatorNode:
                 return available_device_actions(actuator) | extension_names
             except Exception as e:
                 logger.warning(f"Failed to read actuator capabilities: {e}")
-        return REQUIRED_ACTIONS | OPTIONAL_ACTIONS
+
+        actions = set(REQUIRED_ACTIONS | OPTIONAL_ACTIONS)
+        if is_adb_launch_app_disabled():
+            actions.discard("manage_app")
+        if is_pure_visual_input_mode():
+            actions.discard("manage_app")
+            actions.discard("input_text")
+        return frozenset(actions)
 
     def _get_history_and_plan(self) -> tuple[list[dict], str]:
         steps = []
