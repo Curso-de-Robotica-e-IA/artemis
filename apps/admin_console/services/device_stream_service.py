@@ -32,6 +32,12 @@ from artemis.core.diagnostics import readiness_engine
 from artemis.runtime import AdbEndpoint, AdbSession, DeviceExecutionLock, current_adb_endpoint
 from artemis.runtime.adb_endpoint import InvalidAdbEndpoint
 from artemis.toolchain import find_adb
+from artemis.utils.screencap import (
+    build_screencap_args,
+    extract_png_bytes,
+    has_multi_display_warning,
+    query_display_target_async,
+)
 
 try:
     from admin_console.core.state import state
@@ -43,6 +49,9 @@ except ImportError:
 logger = logging.getLogger("artemis.stream_service")
 
 _ADB_COMMAND_TIMEOUT_SECONDS = 5.0
+_SCREENCAP_TIMEOUT_SECONDS = 8.0
+_DISPLAY_REFRESH_INTERVAL_SECONDS = 3.0
+_MIN_PNG_FRAME_BYTES = 1000
 
 
 def _clean_serial(value: Any) -> str | None:
@@ -96,6 +105,10 @@ class _StreamWorker:
     last_frame_time: float = 0.0
     last_captured_serial: str | None = None
     capture_task: asyncio.Task[None] | None = None
+    display_id: str | None = None
+    is_multi_display: bool = False
+    display_probed: bool = False
+    last_display_probe_time: float = 0.0
 
 
 class DeviceStreamService:
@@ -292,6 +305,121 @@ class DeviceStreamService:
         )
         return resolved_serial
 
+    async def _run_screencap(
+        self,
+        adb_session: AdbSession,
+        target_serial: str,
+        *,
+        display_id: str | None = None,
+    ) -> tuple[int, bytes]:
+        """Run one ``adb exec-out screencap`` invocation and return ``(returncode, stdout)``."""
+        cmd = adb_session.command(build_screencap_args(target_serial, display_id=display_id))
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=adb_session.environment(),
+        )
+        try:
+            stdout, _ = await asyncio.wait_for(
+                proc.communicate(),
+                timeout=_SCREENCAP_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return -1, b""
+        except asyncio.CancelledError:
+            proc.kill()
+            await proc.wait()
+            raise
+        return proc.returncode if proc.returncode is not None else -1, stdout
+
+    async def _capture_frame(
+        self,
+        worker: _StreamWorker,
+        adb_session: AdbSession,
+        target_serial: str,
+    ) -> bytes | None:
+        """Capture one validated PNG frame, selecting the active display on multi-display phones."""
+        now = time.monotonic()
+        should_probe = not worker.display_probed or (
+            worker.is_multi_display
+            and (
+                worker.display_id is None
+                or now - worker.last_display_probe_time >= _DISPLAY_REFRESH_INTERVAL_SECONDS
+            )
+        )
+        if should_probe:
+            info = await query_display_target_async(
+                adb_session,
+                target_serial,
+                allow_surfaceflinger_fallback=worker.is_multi_display,
+            )
+            worker.display_probed = True
+            worker.last_display_probe_time = time.monotonic()
+            if info.is_multi_display:
+                worker.is_multi_display = True
+                worker.display_id = info.active_display_id
+            elif worker.is_multi_display and info.active_display_id:
+                worker.display_id = info.active_display_id
+
+        active_display_id = worker.display_id
+        rc, stdout = await self._run_screencap(
+            adb_session,
+            target_serial,
+            display_id=active_display_id,
+        )
+        frame = extract_png_bytes(stdout) if rc == 0 else None
+
+        if active_display_id is not None and (frame is None or len(frame) <= _MIN_PNG_FRAME_BYTES):
+            info = await query_display_target_async(
+                adb_session,
+                target_serial,
+                allow_surfaceflinger_fallback=True,
+            )
+            worker.last_display_probe_time = time.monotonic()
+            refreshed_id = info.active_display_id
+            if refreshed_id and refreshed_id != active_display_id:
+                worker.display_id = refreshed_id
+                rc, stdout = await self._run_screencap(
+                    adb_session,
+                    target_serial,
+                    display_id=refreshed_id,
+                )
+                frame = extract_png_bytes(stdout) if rc == 0 else None
+            else:
+                # Fall back to default display capture if `-d` is unsupported or stale.
+                worker.display_id = None
+                rc, stdout = await self._run_screencap(
+                    adb_session,
+                    target_serial,
+                    display_id=None,
+                )
+                frame = extract_png_bytes(stdout) if rc == 0 else None
+        elif active_display_id is None and has_multi_display_warning(stdout):
+            worker.is_multi_display = True
+            info = await query_display_target_async(
+                adb_session,
+                target_serial,
+                allow_surfaceflinger_fallback=True,
+            )
+            worker.last_display_probe_time = time.monotonic()
+            if info.active_display_id:
+                worker.display_id = info.active_display_id
+                retry_rc, retry_out = await self._run_screencap(
+                    adb_session,
+                    target_serial,
+                    display_id=info.active_display_id,
+                )
+                retry_frame = extract_png_bytes(retry_out) if retry_rc == 0 else None
+                if retry_frame is not None and len(retry_frame) > _MIN_PNG_FRAME_BYTES:
+                    frame = retry_frame
+
+        if frame is not None and len(frame) > _MIN_PNG_FRAME_BYTES:
+            return frame
+        return None
+
     async def _capture_loop(self, worker: _StreamWorker) -> None:
         """Background frame capture loop dedicated to one target worker."""
         logger.info("[StreamService] Starting live screen capture loop (%s)...", worker.key)
@@ -316,6 +444,10 @@ class DeviceStreamService:
                         worker.latest_frame = None
                         worker.last_frame_time = 0.0
                         worker.last_captured_serial = target_serial
+                        worker.display_id = None
+                        worker.is_multi_display = False
+                        worker.display_probed = False
+                        worker.last_display_probe_time = 0.0
 
                     if not target_serial:
                         await asyncio.sleep(0.2)
@@ -327,29 +459,9 @@ class DeviceStreamService:
                         continue
 
                     adb_session = AdbSession(endpoint, adb_path=adb_bin)
-                    cmd = adb_session.command(["-s", target_serial, "exec-out", "screencap", "-p"])
-                    proc = await asyncio.create_subprocess_exec(
-                        *cmd,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        env=adb_session.environment(),
-                    )
-                    try:
-                        stdout, _ = await asyncio.wait_for(
-                            proc.communicate(),
-                            timeout=_ADB_COMMAND_TIMEOUT_SECONDS,
-                        )
-                    except TimeoutError:
-                        proc.kill()
-                        await proc.wait()
-                        stdout = b""
-                    except asyncio.CancelledError:
-                        proc.kill()
-                        await proc.wait()
-                        raise
-
-                    if proc.returncode == 0 and len(stdout) > 1000:
-                        worker.latest_frame = stdout
+                    frame = await self._capture_frame(worker, adb_session, target_serial)
+                    if frame is not None:
+                        worker.latest_frame = frame
                         worker.last_frame_time = time.time()
 
                     elapsed = time.time() - start_t

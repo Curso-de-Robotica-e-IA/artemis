@@ -46,6 +46,7 @@ from PIL import Image
 
 from artemis.runtime.adb_endpoint import adb_command
 from artemis.runtime.awake_service import ensure_device_awake
+from artemis.utils.screencap import capture_adb_screencap_png
 from artemis.runtime.helper_manager import (
     DEVICE_PORT,
     PACKAGE_NAME,
@@ -320,14 +321,8 @@ class AccessibilityClient:
 
     def get_screenshot(self) -> Image.Image | None:
         try:
-            result = subprocess.run(
-                adb_command(["-s", self._device_id, "exec-out", "screencap", "-p"]),
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=10,
-                check=True,
-            )
-            return Image.open(BytesIO(result.stdout))
+            png_bytes = capture_adb_screencap_png(self._device_id, timeout=10)
+            return Image.open(BytesIO(png_bytes))
         except (OSError, subprocess.SubprocessError) as exc:
             logger.error(f"Failed to capture screenshot via adb: {exc}")
             return None

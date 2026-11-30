@@ -24,6 +24,7 @@ from apps.admin_console.core.state import state
 from apps.admin_console.server import app
 from apps.admin_console.services import device_stream_service as dss_mod
 from apps.admin_console.services.device_stream_service import DeviceStreamService
+from artemis.utils.screencap import PNG_SIGNATURE
 
 
 class _DummyProc:
@@ -178,10 +179,12 @@ async def test_stream_workers_are_isolated_per_serial_and_capture_with_target_fl
     async def fake_exec(*cmd, **_kwargs):
         cmd_tuple = tuple(str(part) for part in cmd)
         seen_commands.append(cmd_tuple)
-        if "-s" in cmd_tuple:
+        if "-s" in cmd_tuple and "screencap" in cmd_tuple:
             serial_val = cmd_tuple[cmd_tuple.index("-s") + 1]
-            payload = (f"PNG_{serial_val}_" + ("x" * 1100)).encode("utf-8")
+            payload = PNG_SIGNATURE + (f"PNG_{serial_val}_" + ("x" * 1100)).encode("utf-8")
             return _DummyProc(payload, returncode=0)
+        if "dumpsys" in cmd_tuple:
+            return _DummyProc(b"", returncode=0)
         return _DummyProc(b"", returncode=1)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
@@ -327,3 +330,137 @@ async def test_mjpeg_generator_stops_when_scoped_session_reaches_terminal_status
 
     await asyncio.wait_for(drain_task, timeout=2.0)
     assert service._workers == {}
+
+
+@pytest.mark.asyncio
+async def test_stream_worker_selects_active_physical_display_on_flip_device(monkeypatch):
+    service = DeviceStreamService()
+    monkeypatch.setattr(dss_mod, "find_adb", lambda: "adb")
+    monkeypatch.setattr(dss_mod, "_DISPLAY_REFRESH_INTERVAL_SECONDS", 0.0)
+
+    dumpsys_unfolded = (
+        b"mViewports=["
+        b"DisplayViewport{type=INTERNAL, valid=true, isActive=true, displayId=0, "
+        b"uniqueId='local:4630947043778501779'}, "
+        b"DisplayViewport{type=INTERNAL, valid=true, isActive=false, displayId=1, "
+        b"uniqueId='local:4630947043778501780'}]\n"
+        b"  Display Id=0\n  Display State=ON\n"
+        b"  Display Id=1\n  Display State=OFF\n"
+    )
+    dumpsys_folded = (
+        b"mViewports=["
+        b"DisplayViewport{type=INTERNAL, valid=true, isActive=false, displayId=0, "
+        b"uniqueId='local:4630947043778501779'}, "
+        b"DisplayViewport{type=INTERNAL, valid=true, isActive=true, displayId=1, "
+        b"uniqueId='local:4630947043778501780'}]\n"
+        b"  Display Id=0\n  Display State=OFF\n"
+        b"  Display Id=1\n  Display State=ON\n"
+    )
+
+    state_box = {"folded": False}
+    seen_screencap_cmds: list[tuple[str, ...]] = []
+
+    async def fake_exec(*cmd, **_kwargs):
+        cmd_tuple = tuple(str(part) for part in cmd)
+        if "dumpsys" in cmd_tuple and "display" in cmd_tuple:
+            return _DummyProc(dumpsys_folded if state_box["folded"] else dumpsys_unfolded, 0)
+        if "screencap" in cmd_tuple:
+            seen_screencap_cmds.append(cmd_tuple)
+            if "-d" in cmd_tuple:
+                did = cmd_tuple[cmd_tuple.index("-d") + 1]
+                return _DummyProc(PNG_SIGNATURE + f"DISP_{did}_".encode() + b"x" * 1100, 0)
+            warning = b"[Warning] Multiple displays were found, but no display id was specified!\n"
+            return _DummyProc(warning + PNG_SIGNATURE + b"DEFAULT_" + b"x" * 1100, 0)
+        return _DummyProc(b"", 1)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    gen = service.mjpeg_frame_generator(serial="N0OJ460182")
+    chunk_unfolded = await asyncio.wait_for(gen.__anext__(), timeout=2.0)
+    assert b"[Warning]" not in chunk_unfolded
+    assert b"\r\n\r\n" + PNG_SIGNATURE + b"DISP_4630947043778501779_" in chunk_unfolded
+
+    # Fold the device so cover display becomes active; next frame should follow it.
+    state_box["folded"] = True
+    chunk_folded = None
+    for _ in range(5):
+        candidate = await asyncio.wait_for(gen.__anext__(), timeout=2.0)
+        if b"DISP_4630947043778501780_" in candidate:
+            chunk_folded = candidate
+            break
+    await gen.aclose()
+
+    assert chunk_folded is not None
+    assert b"[Warning]" not in chunk_folded
+    assert any(
+        "-d" in cmd and cmd[cmd.index("-d") + 1] == "4630947043778501779"
+        for cmd in seen_screencap_cmds
+    )
+    assert any(
+        "-d" in cmd and cmd[cmd.index("-d") + 1] == "4630947043778501780"
+        for cmd in seen_screencap_cmds
+    )
+
+
+@pytest.mark.asyncio
+async def test_stream_worker_strips_multi_display_warning_and_recovers_via_surfaceflinger(
+    monkeypatch,
+):
+    service = DeviceStreamService()
+    monkeypatch.setattr(dss_mod, "find_adb", lambda: "adb")
+
+    sf_output = (
+        b'Display 4630947043778501779 (HWC display 0): port=147 displayName=""\n'
+        b'Display 4630947043778501780 (HWC display 1): port=148 displayName=""\n'
+    )
+    seen_screencap_cmds: list[tuple[str, ...]] = []
+
+    async def fake_exec(*cmd, **_kwargs):
+        cmd_tuple = tuple(str(part) for part in cmd)
+        if "dumpsys" in cmd_tuple and "SurfaceFlinger" in cmd_tuple:
+            return _DummyProc(sf_output, 0)
+        if "dumpsys" in cmd_tuple and "display" in cmd_tuple:
+            return _DummyProc(b"", 0)
+        if "screencap" in cmd_tuple:
+            seen_screencap_cmds.append(cmd_tuple)
+            if "-d" in cmd_tuple:
+                did = cmd_tuple[cmd_tuple.index("-d") + 1]
+                return _DummyProc(PNG_SIGNATURE + f"SF_{did}_".encode() + b"x" * 1100, 0)
+            warning = b"[Warning] Multiple displays were found, but no display id was specified!\n"
+            return _DummyProc(warning + PNG_SIGNATURE + b"WARN_" + b"x" * 1100, 0)
+        return _DummyProc(b"", 1)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    gen = service.mjpeg_frame_generator(serial="N0OJ460182")
+    chunk = await asyncio.wait_for(gen.__anext__(), timeout=2.0)
+    await gen.aclose()
+
+    assert b"[Warning]" not in chunk
+    assert b"\r\n\r\n" + PNG_SIGNATURE + b"SF_4630947043778501779_" in chunk
+    assert any(
+        "-d" in cmd and cmd[cmd.index("-d") + 1] == "4630947043778501779"
+        for cmd in seen_screencap_cmds
+    )
+
+
+@pytest.mark.asyncio
+async def test_stream_worker_rejects_non_png_screencap_error_payload(monkeypatch):
+    service = DeviceStreamService()
+    monkeypatch.setattr(dss_mod, "find_adb", lambda: "adb")
+
+    async def fake_exec(*cmd, **_kwargs):
+        cmd_tuple = tuple(str(part) for part in cmd)
+        if "dumpsys" in cmd_tuple:
+            return _DummyProc(b"", 0)
+        # screencap can exit with returncode 0 while printing an error string.
+        return _DummyProc(b"Failed to take take screenshot. " + b"x" * 1200, 0)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    worker = await service._acquire_worker(serial="N0OJ460182")
+    try:
+        await asyncio.sleep(0.15)
+        assert worker.latest_frame is None
+    finally:
+        await service._release_worker(worker)

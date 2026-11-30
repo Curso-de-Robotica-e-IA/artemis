@@ -38,6 +38,7 @@ import uiautomator2 as u2
 from artemis.runtime.adb_endpoint import adb_command
 from artemis.runtime.awake_service import ensure_device_awake
 from artemis.utils.cython_compat import CyFunctionDetector
+from artemis.utils.screencap import capture_adb_screencap_png
 from third_party.mobile_use.utils.logger import get_logger
 
 if TYPE_CHECKING:
@@ -384,14 +385,8 @@ class UIAutomatorClient:
             PIL Image or None if capture failed
         """
         try:
-            result = subprocess.run(
-                adb_command(["-s", self._device_id, "exec-out", "screencap", "-p"]),
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=10,
-                check=True,
-            )
-            return Image.open(BytesIO(result.stdout))
+            png_bytes = capture_adb_screencap_png(self._device_id, timeout=10)
+            return Image.open(BytesIO(png_bytes))
         except (OSError, subprocess.SubprocessError) as e:
             logger.warning(
                 f"Failed to capture screenshot via adb: {e}, falling back to uiautomator2"
