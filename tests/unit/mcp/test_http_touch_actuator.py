@@ -17,10 +17,15 @@
 import base64
 from io import BytesIO
 import os
+from pathlib import Path
+import time
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
+import cv2
 import httpx
+import numpy as np
 from PIL import Image
+from pydantic import ValidationError
 import pytest
 
 from artemis.clients.http_screenshot import (
@@ -29,9 +34,10 @@ from artemis.clients.http_screenshot import (
     _resolve_timeout,
     fetch_http_screenshot,
 )
-from artemis.config.settings import settings
+from artemis.config.settings import Settings, settings
 from artemis.context import ArtemisContext, DeviceContext, DevicePlatform
 from artemis.interfaces.touch_api import server as touch_server
+from artemis.interfaces.touch_api.aruco_crop import resolve_aruco_dictionary
 from artemis.interfaces.touch_api.server import create_touch_api_app
 from artemis.mcp.action_manifest import DEVICE_ACTIONS, validate_actuator
 from artemis.mcp.actuators import (
@@ -42,26 +48,33 @@ from artemis.mcp.actuators import (
     create_actuator,
 )
 from artemis.platform import platform
+from scripts.detect_aruco_jig import main as detect_aruco_jig_main
 
 
 @pytest.fixture(autouse=True)
 def _reset_persistent_physical_camera(monkeypatch):
     monkeypatch.setenv("USE_PHYSICAL_CAMERA", "false")
     monkeypatch.setenv("USE_ARUCO_CROP", "false")
+    monkeypatch.setenv("PHYSICAL_CAMERA_ROTATION", "0")
     monkeypatch.delenv("RFNIT_PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("DISABLE_ADB_LAUNCH_APP", raising=False)
-    monkeypatch.setenv("PHYSICAL_CAMERA_FLUSH_FRAMES", "6")
+    monkeypatch.setenv("PHYSICAL_CAMERA_FLUSH_FRAMES", str(touch_server._CAMERA_FLUSH_FRAMES))
+    monkeypatch.setenv("PHYSICAL_CAMERA_DRAIN_MS", "0")
     monkeypatch.setenv("PHYSICAL_CAMERA_SETTLE_MS", "0")
     monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", False)
     monkeypatch.setattr(settings, "USE_ARUCO_CROP", False)
+    monkeypatch.setattr(settings, "PHYSICAL_CAMERA_ROTATION", 0)
     monkeypatch.setattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
     monkeypatch.setattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
-    monkeypatch.setattr(settings, "PHYSICAL_CAMERA_FLUSH_FRAMES", 6)
+    monkeypatch.setattr(settings, "PHYSICAL_CAMERA_FLUSH_FRAMES", touch_server._CAMERA_FLUSH_FRAMES)
+    monkeypatch.setattr(settings, "PHYSICAL_CAMERA_DRAIN_MS", 0)
     monkeypatch.setattr(settings, "PHYSICAL_CAMERA_SETTLE_MS", 0)
     touch_server.close_physical_camera()
+    touch_server.reset_aruco_homography_cache()
     yield
     touch_server.close_physical_camera()
+    touch_server.reset_aruco_homography_cache()
 
 
 @pytest.fixture
@@ -763,11 +776,10 @@ async def test_screenshot_route_reuses_persistent_camera_handle_and_releases_on_
                     assert resp.json()["ok"] is True
 
                 mock_cap_cls.assert_called_once_with(1, 700)
-                assert (
-                    fake_cap.grab.call_count
-                    == touch_server._CAMERA_WARMUP_FRAMES + 2 * touch_server._CAMERA_FLUSH_FRAMES
+                assert fake_cap.grab.call_count == touch_server._CAMERA_WARMUP_FRAMES
+                assert fake_cap.read.call_count == (
+                    1 + 2 * (touch_server._camera_min_drain_reads() + 1)
                 )
-                assert fake_cap.read.call_count == 3
                 fake_cap.release.assert_not_called()
 
         fake_cap.release.assert_called_once()
@@ -992,26 +1004,34 @@ async def test_touch_api_key_tap_swipe_report_errors_explicitly_never_silent():
 async def test_physical_camera_flushes_stale_ring_buffer_frames_and_honors_post_action_settle(
     touch_app, monkeypatch
 ):
-    """After an action, GET /screenshot honors settle delay and flushes buffered frames before read()."""
+    """After an action, GET /screenshot honors settle delay then drains buffered frames via read()."""
     monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
     monkeypatch.setenv("PHYSICAL_CAMERA_FLUSH_FRAMES", "5")
+    monkeypatch.setenv("PHYSICAL_CAMERA_DRAIN_MS", "0")
     monkeypatch.setenv("PHYSICAL_CAMERA_SETTLE_MS", "250")
     jpeg_bytes = _encode_test_image(320, 240, "JPEG")
     stale_frame = MagicMock(shape=(240, 320, 3), size=240 * 320 * 3)
     fresh_frame = MagicMock(shape=(240, 320, 3), size=240 * 320 * 3)
 
-    buffer_queue = ["stale1", "stale2", "stale3", "stale4", "stale5", fresh_frame]
-    grabbed_items: list[str] = []
+    buffer_queue: list[object] = []
+    drained_items: list[str] = []
+    events: list[tuple[str, object]] = []
 
     fake_cap = MagicMock()
     fake_cap.isOpened.return_value = True
 
     def _grab() -> bool:
         if len(buffer_queue) > 1:
-            grabbed_items.append(str(buffer_queue.pop(0)))
+            buffer_queue.pop(0)
         return True
 
     def _read():
+        if len(buffer_queue) > 1:
+            item = buffer_queue.pop(0)
+            drained_items.append(str(item))
+            events.append(("read", str(item)))
+            return True, item
+        events.append(("read", "fresh"))
         return True, buffer_queue[0]
 
     fake_cap.grab.side_effect = _grab
@@ -1021,6 +1041,7 @@ async def test_physical_camera_flushes_stale_ring_buffer_frames_and_honors_post_
 
     async def _fake_sleep(seconds: float) -> None:
         sleep_calls.append(seconds)
+        events.append(("sleep", seconds))
 
     async with _make_client(touch_app) as client:
         with (
@@ -1052,10 +1073,521 @@ async def test_physical_camera_flushes_stale_ring_buffer_frames_and_honors_post_
             assert r_key.status_code == 200
 
             buffer_queue[:] = ["stale1", "stale2", "stale3", "stale4", "stale5", fresh_frame]
-            grabbed_items.clear()
+            drained_items.clear()
+            events.clear()
             r2 = await client.get("/screenshot")
             assert r2.status_code == 200
-            # Settle delay fired before capturing and all 5 buffered frames were flushed.
+            # Settle delay fired before the full read() drain, which cleared all 5 stale frames.
             assert any(delay > 0 for delay in sleep_calls)
-            assert grabbed_items == ["stale1", "stale2", "stale3", "stale4", "stale5"]
+            assert events[0][0] == "sleep"
+            assert drained_items == ["stale1", "stale2", "stale3", "stale4", "stale5"]
+            assert events[-1] == ("read", "fresh")
             assert base64.b64decode(r2.json()["image_base64"]) == jpeg_bytes
+
+
+def test_physical_camera_directshow_defaults_and_flush_threshold(monkeypatch, tmp_path):
+    """Verify post-settle time-bounded read() drain defaults, latency tolerance, and failure paths."""
+    import sys
+
+    from artemis.config.settings import (
+        Settings,
+        get_physical_camera_drain_ms,
+        get_physical_camera_settle_ms,
+    )
+
+    for key in (
+        "PHYSICAL_CAMERA_FLUSH_FRAMES",
+        "PHYSICAL_CAMERA_DRAIN_MS",
+        "PHYSICAL_CAMERA_SETTLE_MS",
+        "USE_PHYSICAL_CAMERA",
+        "ARTEMIS_SETTLE_MS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    with monkeypatch.context() as m:
+        m.chdir(tmp_path)
+        fresh_settings = Settings()
+    assert fresh_settings.PHYSICAL_CAMERA_FLUSH_FRAMES == 15
+    assert fresh_settings.PHYSICAL_CAMERA_DRAIN_MS == 450
+    assert fresh_settings.PHYSICAL_CAMERA_SETTLE_MS == 1500
+    assert fresh_settings.USE_PHYSICAL_CAMERA is False
+    assert fresh_settings.ARTEMIS_SETTLE_MS == 150
+
+    assert touch_server._CAMERA_FLUSH_FRAMES == 15
+    assert touch_server._CAMERA_DRAIN_MS == 450
+    assert touch_server._CAMERA_SETTLE_MS == 1500
+    assert touch_server._MIN_DRAIN_READS == 5
+    assert touch_server._CAMERA_ENV_DEFAULTS["PHYSICAL_CAMERA_FLUSH_FRAMES"] == 15
+    assert touch_server._CAMERA_ENV_DEFAULTS["PHYSICAL_CAMERA_DRAIN_MS"] == 450
+    assert touch_server._CAMERA_ENV_DEFAULTS["PHYSICAL_CAMERA_SETTLE_MS"] == 1500
+
+    settings_mod = sys.modules["artemis.config.settings"]
+    monkeypatch.setattr(settings_mod, "settings", fresh_settings)
+    monkeypatch.setattr(touch_server, "settings", fresh_settings)
+    assert touch_server._camera_flush_frames() == 15
+    assert touch_server._physical_camera_drain_ms() == 450
+    assert touch_server._physical_camera_settle_ms() == 1500
+    assert get_physical_camera_drain_ms() == 450
+    assert get_physical_camera_settle_ms() == 1500
+    assert touch_server._camera_min_drain_reads(15) == 7
+    assert touch_server._camera_min_drain_reads(5) == 5
+
+    fake_frame = MagicMock(shape=(240, 320, 3), size=240 * 320 * 3)
+
+    # 35ms per-frame read() latency (>25ms) must NOT abort early; runs full >=450ms (13 reads).
+    clock_35ms = [0.0]
+    cap_35ms = MagicMock()
+
+    def _read_35ms():
+        clock_35ms[0] += 0.035
+        return True, fake_frame
+
+    cap_35ms.read.side_effect = _read_35ms
+    with patch(
+        "artemis.interfaces.touch_api.server.time.monotonic", side_effect=lambda: clock_35ms[0]
+    ):
+        assert (
+            touch_server._drain_persistent_camera_locked(
+                cap_35ms, min_reads=7, drain_ms=450, deadline=10.0
+            )
+            is True
+        )
+    assert cap_35ms.read.call_count == 13
+    assert clock_35ms[0] >= 0.450
+
+    # 100ms per-frame latency hits 500ms at read 5, yet continues until min_reads=7 is satisfied.
+    clock_100ms = [0.0]
+    cap_100ms = MagicMock()
+
+    def _read_100ms():
+        clock_100ms[0] += 0.100
+        return True, fake_frame
+
+    cap_100ms.read.side_effect = _read_100ms
+    with patch(
+        "artemis.interfaces.touch_api.server.time.monotonic", side_effect=lambda: clock_100ms[0]
+    ):
+        assert (
+            touch_server._drain_persistent_camera_locked(
+                cap_100ms, min_reads=7, drain_ms=450, deadline=10.0
+            )
+            is True
+        )
+    assert cap_100ms.read.call_count == 7
+
+    # Failed read() or exceeded deadline returns False.
+    cap_fail = MagicMock()
+    cap_fail.read.return_value = (False, None)
+    assert (
+        touch_server._drain_persistent_camera_locked(
+            cap_fail, min_reads=5, drain_ms=0, deadline=time.monotonic() + 10.0
+        )
+        is False
+    )
+
+    cap_deadline = MagicMock()
+    cap_deadline.read.return_value = (True, fake_frame)
+    with patch("artemis.interfaces.touch_api.server.time.monotonic", return_value=11.0):
+        assert (
+            touch_server._drain_persistent_camera_locked(
+                cap_deadline, min_reads=5, drain_ms=450, deadline=10.0
+            )
+            is False
+        )
+    cap_deadline.read.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_physical_camera_msmf_persistent_handle_also_runs_full_read_drain(
+    touch_app, monkeypatch
+):
+    """MSMF persistent handles must perform the full post-settle read() drain rather than 1 frame."""
+    monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
+    monkeypatch.setenv("PHYSICAL_CAMERA_INDEX", "1")
+    monkeypatch.setenv("PHYSICAL_CAMERA_FLUSH_FRAMES", "15")
+    monkeypatch.setenv("PHYSICAL_CAMERA_DRAIN_MS", "0")
+    jpeg_bytes = _encode_test_image(320, 240, "JPEG")
+    fake_frame = MagicMock(shape=(240, 320, 3), size=240 * 320 * 3)
+
+    cap_dshow_closed = MagicMock()
+    cap_dshow_closed.isOpened.return_value = False
+    cap_msmf = MagicMock()
+    cap_msmf.isOpened.return_value = True
+    cap_msmf.grab.return_value = True
+    cap_msmf.read.return_value = (True, fake_frame)
+
+    async with _make_client(touch_app) as client:
+        with (
+            patch(
+                "artemis.interfaces.touch_api.server._camera_capture_backends",
+                return_value=[("DSHOW", 700), ("MSMF", 1400)],
+            ),
+            patch(
+                "artemis.interfaces.touch_api.server.cv2.VideoCapture",
+                side_effect=[cap_dshow_closed, cap_msmf],
+            ),
+            patch(
+                "artemis.interfaces.touch_api.server.cv2.imencode",
+                return_value=(True, jpeg_bytes),
+            ),
+        ):
+            r1 = await client.get("/screenshot")
+            assert r1.status_code == 200
+            assert cap_msmf.read.call_count == 1
+
+            r2 = await client.get("/screenshot")
+            assert r2.status_code == 200
+            assert cap_msmf.read.call_count == 1 + (touch_server._camera_min_drain_reads(15) + 1)
+
+
+def _build_upright_aruco_jig_frame(
+    *,
+    dict_name: str = "DICT_6X6_250",
+    marker_ids: tuple[int, int, int, int] = (10, 11, 12, 13),
+    occlude_marker_idx: int | None = None,
+) -> np.ndarray:
+    """Creates an upright perspective-warped jig scene with 4 distinct BGR screen quadrants."""
+    _, dict_id = resolve_aruco_dictionary(dict_name)
+    aruco_dict = cv2.aruco.getPredefinedDictionary(dict_id)
+
+    board_w, board_h = 700, 1200
+    board = np.full((board_h, board_w, 3), 235, dtype=np.uint8)
+
+    bezel_x0, bezel_x1 = 150, 550
+    bezel_y0, bezel_y1 = 150, 1050
+    board[bezel_y0:bezel_y1, bezel_x0:bezel_x1] = (40, 40, 40)
+
+    # TL=Blue (230,20,20), TR=Green (20,230,20), BR=Red (20,20,230), BL=Yellow (20,230,230) in BGR.
+    scr_x0, scr_x1 = 190, 510
+    scr_y0, scr_y1 = 240, 960
+    mid_x = (scr_x0 + scr_x1) // 2
+    mid_y = (scr_y0 + scr_y1) // 2
+    board[scr_y0:mid_y, scr_x0:mid_x] = (230, 20, 20)
+    board[scr_y0:mid_y, mid_x:scr_x1] = (20, 230, 20)
+    board[mid_y:scr_y1, mid_x:scr_x1] = (20, 20, 230)
+    board[mid_y:scr_y1, scr_x0:mid_x] = (20, 230, 230)
+
+    marker_size = 110
+    placements = [
+        (30, 30, 0),
+        (board_w - 30 - marker_size, 30, 1),
+        (board_w - 30 - marker_size, board_h - 30 - marker_size, 2),
+        (30, board_h - 30 - marker_size, 3),
+    ]
+    for idx, (mx, my, rot_k) in enumerate(placements):
+        if occlude_marker_idx == idx:
+            continue
+        tag = cv2.aruco.generateImageMarker(aruco_dict, marker_ids[idx], marker_size)
+        if rot_k:
+            tag = np.rot90(tag, k=rot_k)
+        board[my : my + marker_size, mx : mx + marker_size] = cv2.cvtColor(
+            tag, cv2.COLOR_GRAY2BGR
+        )
+
+    desk_w, desk_h = 1280, 960
+    src_quad = np.array(
+        [[0.0, 0.0], [board_w - 1.0, 0.0], [board_w - 1.0, board_h - 1.0], [0.0, board_h - 1.0]],
+        dtype=np.float32,
+    )
+    dst_quad = np.array(
+        [[360.0, 90.0], [870.0, 115.0], [955.0, 865.0], [290.0, 830.0]],
+        dtype=np.float32,
+    )
+    matrix = cv2.getPerspectiveTransform(src_quad, dst_quad)
+    return cv2.warpPerspective(
+        board,
+        matrix,
+        (desk_w, desk_h),
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(110, 95, 80),
+    )
+
+
+def _assert_upright_quadrant_colors(bgr_image: np.ndarray) -> None:
+    """Asserts that the warped 360x800 BGR image has TL=Blue, TR=Green, BR=Red, BL=Yellow."""
+    tl_bgr = bgr_image[250, 90]
+    tr_bgr = bgr_image[250, 270]
+    br_bgr = bgr_image[550, 270]
+    bl_bgr = bgr_image[550, 90]
+    assert tl_bgr[0] > 180 and tl_bgr[2] < 60
+    assert tr_bgr[1] > 180 and tr_bgr[0] < 60 and tr_bgr[2] < 60
+    assert br_bgr[2] > 180 and br_bgr[0] < 60
+    assert bl_bgr[1] > 180 and bl_bgr[2] > 180 and bl_bgr[0] < 60
+
+
+def test_physical_camera_rotation_settings_validation(monkeypatch, tmp_path: Path):
+    monkeypatch.delenv("PHYSICAL_CAMERA_ROTATION", raising=False)
+    with monkeypatch.context() as m:
+        m.chdir(tmp_path)
+        default_settings = Settings()
+        assert default_settings.PHYSICAL_CAMERA_ROTATION == 0
+
+        valid_cases: tuple[tuple[object, int], ...] = (
+            (0, 0),
+            (90, 90),
+            (180, 180),
+            (270, 270),
+            ("90", 90),
+            (" 270 ", 270),
+            ('"180"', 180),
+            ("", 0),
+            (None, 0),
+        )
+        for raw_val, expected in valid_cases:
+            cfg = Settings.model_validate({"PHYSICAL_CAMERA_ROTATION": raw_val})
+            assert cfg.PHYSICAL_CAMERA_ROTATION == expected
+
+        invalid_cases: tuple[object, ...] = (45, -90, 360, 1, "90.5", "invalid", True, False)
+        for invalid_val in invalid_cases:
+            with pytest.raises(ValidationError, match="PHYSICAL_CAMERA_ROTATION"):
+                Settings.model_validate({"PHYSICAL_CAMERA_ROTATION": invalid_val})
+
+
+def test_rotate_frame_clockwise_helper():
+    sample = np.arange(2 * 3 * 3, dtype=np.uint8).reshape(2, 3, 3)
+
+    rot_0 = touch_server._rotate_frame_clockwise(sample, 0)
+    assert np.array_equal(rot_0, sample)
+
+    rot_90 = touch_server._rotate_frame_clockwise(sample, 90)
+    assert rot_90.shape == (3, 2, 3)
+    assert np.array_equal(rot_90, cv2.rotate(sample, cv2.ROTATE_90_CLOCKWISE))
+
+    rot_180 = touch_server._rotate_frame_clockwise(sample, 180)
+    assert rot_180.shape == (2, 3, 3)
+    assert np.array_equal(rot_180, cv2.rotate(sample, cv2.ROTATE_180))
+
+    rot_270 = touch_server._rotate_frame_clockwise(sample, 270)
+    assert rot_270.shape == (3, 2, 3)
+    assert np.array_equal(rot_270, cv2.rotate(sample, cv2.ROTATE_90_COUNTERCLOCKWISE))
+
+    bad_angles: tuple[int | bool, ...] = (45, -90, 360, True)
+    for bad_angle in bad_angles:
+        with pytest.raises(ValueError, match="PHYSICAL_CAMERA_ROTATION"):
+            touch_server._rotate_frame_clockwise(sample, bad_angle)
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+@pytest.mark.asyncio
+async def test_screenshot_route_applies_pre_aruco_rotation_before_warp(
+    rotation: int, touch_app, monkeypatch
+):
+    upright_frame = _build_upright_aruco_jig_frame(dict_name="DICT_6X6_250")
+    inverse_cv_rot = {
+        0: None,
+        90: cv2.ROTATE_90_COUNTERCLOCKWISE,
+        180: cv2.ROTATE_180,
+        270: cv2.ROTATE_90_CLOCKWISE,
+    }[rotation]
+    camera_frame = (
+        upright_frame if inverse_cv_rot is None else cv2.rotate(upright_frame, inverse_cv_rot)
+    )
+
+    fake_cap = MagicMock()
+    fake_cap.isOpened.return_value = True
+    fake_cap.grab.return_value = True
+    fake_cap.read.return_value = (True, camera_frame)
+
+    monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
+    monkeypatch.setenv("PHYSICAL_CAMERA_INDEX", "1")
+    monkeypatch.setenv("PHYSICAL_CAMERA_ROTATION", str(rotation))
+    monkeypatch.setenv("USE_ARUCO_CROP", "true")
+    monkeypatch.setenv("ARUCO_DICT", "DICT_6X6_250")
+    monkeypatch.setenv("ARUCO_OUTPUT_WIDTH", "360")
+    monkeypatch.setenv("ARUCO_OUTPUT_HEIGHT", "800")
+    monkeypatch.setenv("ARUCO_CROP_TOP", "0.0")
+    monkeypatch.setenv("ARUCO_CROP_BOTTOM", "0.0")
+    monkeypatch.setenv("ARUCO_CROP_LEFT", "0.0")
+    monkeypatch.setenv("ARUCO_CROP_RIGHT", "0.0")
+
+    async with _make_client(touch_app) as http_client:
+        with (
+            patch(
+                "artemis.interfaces.touch_api.server._camera_capture_backends",
+                return_value=[("DSHOW", 700)],
+            ),
+            patch(
+                "artemis.interfaces.touch_api.server.cv2.VideoCapture",
+                return_value=fake_cap,
+            ),
+            patch(
+                "artemis.interfaces.touch_api.server._capture_adb_screenshot",
+                new=AsyncMock(),
+            ) as mock_adb,
+        ):
+            health_resp = await http_client.get("/health")
+            assert health_resp.status_code == 200
+            assert health_resp.json()["physical_camera_rotation"] == rotation
+
+            resp = await http_client.get("/screenshot")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["ok"] is True
+            assert data["screen_width"] == 360
+            assert data["screen_height"] == 800
+            assert mock_adb.await_count == 0
+
+            decoded_bytes = base64.b64decode(data["image_base64"])
+            decoded_bgr = cv2.imdecode(
+                np.frombuffer(decoded_bytes, dtype=np.uint8),
+                cv2.IMREAD_COLOR,
+            )
+            assert decoded_bgr is not None
+            assert decoded_bgr.shape == (800, 360, 3)
+            _assert_upright_quadrant_colors(decoded_bgr)
+
+
+@pytest.mark.asyncio
+async def test_screenshot_route_invalid_camera_rotation_returns_500_without_adb_fallback(
+    touch_app, monkeypatch
+):
+    monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
+
+    async with _make_client(touch_app) as http_client:
+        with (
+            patch(
+                "artemis.interfaces.touch_api.server._capture_adb_screenshot",
+                new=AsyncMock(),
+            ) as mock_adb,
+            patch("artemis.interfaces.touch_api.server.cv2.VideoCapture") as mock_cap,
+        ):
+            for invalid_angle in ("45", "-90", "360", "not-an-angle"):
+                monkeypatch.setenv("PHYSICAL_CAMERA_ROTATION", invalid_angle)
+                resp = await http_client.get("/screenshot")
+                assert resp.status_code == 500
+                data = resp.json()
+                assert data["ok"] is False
+                assert data["image_base64"] is None
+                assert "PHYSICAL_CAMERA_ROTATION" in (data["error"] or "")
+            assert mock_adb.await_count == 0
+            mock_cap.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_screenshot_route_rotation_hot_reload_and_homography_cache_invalidation(
+    touch_app, monkeypatch, tmp_path: Path
+):
+    dotenv_file = tmp_path / ".env"
+    dotenv_file.write_text(
+        "USE_PHYSICAL_CAMERA=true\nPHYSICAL_CAMERA_INDEX=1\nPHYSICAL_CAMERA_ROTATION=90\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(touch_server, "_camera_dotenv_candidates", lambda: [dotenv_file])
+    monkeypatch.setattr(touch_server, "PROCESS_ENV_KEYS", frozenset())
+    monkeypatch.setattr(touch_server, "_DOTENV_MTIMES", {})
+    monkeypatch.setattr(touch_server, "_DOTENV_LOADED_CAMERA_KEYS", set())
+    for key in touch_server._CAMERA_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+
+    assert touch_server._physical_camera_rotation() == 90
+
+    stat_before = dotenv_file.stat()
+    dotenv_file.write_text(
+        "USE_PHYSICAL_CAMERA=true\nPHYSICAL_CAMERA_INDEX=1\nPHYSICAL_CAMERA_ROTATION=270\n",
+        encoding="utf-8",
+    )
+    os.utime(dotenv_file, ns=(stat_before.st_atime_ns, stat_before.st_mtime_ns + 1_000_000_000))
+    assert touch_server._physical_camera_rotation() == 270
+
+    # Changing rotation 0 -> 180 (identical frame dimensions) must clear the ArUco homography cache.
+    full_frame = _build_upright_aruco_jig_frame(dict_name="DICT_6X6_250")
+    occluded_180_frame = cv2.rotate(
+        _build_upright_aruco_jig_frame(dict_name="DICT_6X6_250", occlude_marker_idx=2),
+        cv2.ROTATE_180,
+    )
+    current_frame = [full_frame]
+    fake_cap = MagicMock()
+    fake_cap.isOpened.return_value = True
+    fake_cap.grab.return_value = True
+    fake_cap.read.side_effect = lambda: (True, current_frame[0])
+
+    monkeypatch.setattr(touch_server, "PROCESS_ENV_KEYS", frozenset(touch_server._CAMERA_ENV_KEYS))
+    monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
+    monkeypatch.setenv("PHYSICAL_CAMERA_INDEX", "1")
+    monkeypatch.setenv("PHYSICAL_CAMERA_ROTATION", "0")
+    monkeypatch.setenv("USE_ARUCO_CROP", "true")
+    monkeypatch.setenv("ARUCO_DICT", "DICT_6X6_250")
+    monkeypatch.setenv("ARUCO_OUTPUT_WIDTH", "360")
+    monkeypatch.setenv("ARUCO_OUTPUT_HEIGHT", "800")
+
+    async with _make_client(touch_app) as http_client:
+        with (
+            patch(
+                "artemis.interfaces.touch_api.server._camera_capture_backends",
+                return_value=[("DSHOW", 700)],
+            ),
+            patch(
+                "artemis.interfaces.touch_api.server.cv2.VideoCapture",
+                return_value=fake_cap,
+            ),
+        ):
+            r1 = await http_client.get("/screenshot")
+            assert r1.status_code == 200
+            assert touch_server._ARUCO_CROPPER.has_cached_homography is True
+
+            current_frame[0] = occluded_180_frame
+            monkeypatch.setenv("PHYSICAL_CAMERA_ROTATION", "180")
+            r2 = await http_client.get("/screenshot")
+            assert r2.status_code == 500
+            assert "no cached homography" in (r2.json()["error"] or "")
+
+
+def test_detect_aruco_jig_cli_rotate_flag(tmp_path: Path, monkeypatch, capsys):
+    for attr in ("ARUCO_CROP_TOP", "ARUCO_CROP_BOTTOM", "ARUCO_CROP_LEFT", "ARUCO_CROP_RIGHT"):
+        monkeypatch.setattr(settings, attr, 0.0)
+
+    upright_frame = _build_upright_aruco_jig_frame(
+        dict_name="DICT_6X6_250", marker_ids=(10, 11, 12, 13)
+    )
+    rotated_ccw = cv2.rotate(upright_frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    input_path = tmp_path / "jig_sideways.png"
+    cv2.imwrite(str(input_path), rotated_ccw)
+
+    out_dir_explicit = tmp_path / "previews_explicit"
+    exit_code = detect_aruco_jig_main(
+        [
+            "--image",
+            str(input_path),
+            "--rotate",
+            "90",
+            "--output-dir",
+            str(out_dir_explicit),
+            "--width",
+            "360",
+            "--height",
+            "800",
+        ]
+    )
+    assert exit_code == 0
+    out_text = capsys.readouterr().out
+    assert "Ordered corner IDs (TL, TR, BR, BL): (10, 11, 12, 13)" in out_text
+    assert "PHYSICAL_CAMERA_ROTATION=90" in out_text
+
+    warped_img = cv2.imread(str(out_dir_explicit / "aruco_warped_preview.jpg"))
+    assert warped_img is not None
+    assert warped_img.shape == (800, 360, 3)
+    _assert_upright_quadrant_colors(warped_img)
+
+    # Invalid --rotate must fail argparse validation.
+    with pytest.raises(SystemExit):
+        detect_aruco_jig_main(["--image", str(input_path), "--rotate", "45"])
+    capsys.readouterr()
+
+    # Default --rotate inherits PHYSICAL_CAMERA_ROTATION from env/settings.
+    out_dir_env = tmp_path / "previews_env"
+    monkeypatch.setenv("PHYSICAL_CAMERA_ROTATION", "90")
+    exit_code_env = detect_aruco_jig_main(
+        [
+            "--image",
+            str(input_path),
+            "--output-dir",
+            str(out_dir_env),
+            "--width",
+            "360",
+            "--height",
+            "800",
+        ]
+    )
+    assert exit_code_env == 0
+    assert "PHYSICAL_CAMERA_ROTATION=90" in capsys.readouterr().out

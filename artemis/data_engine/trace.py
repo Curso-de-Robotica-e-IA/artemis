@@ -405,11 +405,26 @@ class DataEngineCallbackHandler(BaseCallbackHandler):
             )
 
     def _serialize_message(self, msg: BaseMessage) -> dict[str, Any]:
-        return {
+        serialized: dict[str, Any] = {
             "type": msg.type,
             "content": msg.content,
             "additional_kwargs": msg.additional_kwargs,
         }
+        tool_calls = getattr(msg, "tool_calls", None)
+        if tool_calls:
+            serialized["tool_calls"] = [
+                {
+                    "name": str(tc.get("name", "")),
+                    "args": tc.get("args") or {},
+                }
+                if isinstance(tc, dict)
+                else {
+                    "name": str(getattr(tc, "name", "")),
+                    "args": getattr(tc, "args", None) or {},
+                }
+                for tc in tool_calls
+            ]
+        return serialized
 
 
 def trace(

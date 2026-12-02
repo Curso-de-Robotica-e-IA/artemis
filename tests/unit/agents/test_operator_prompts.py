@@ -12,10 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import base64
+import io
+from unittest.mock import MagicMock
+
+from PIL import Image
+import pytest
+
 from artemis.agents.operator.prompts import (
+    ObservationPromptComponent,
+    PromptBuilder,
     apply_operator_prompt_contract,
     load_operator_prompts,
 )
+from artemis.config import settings
+from artemis.context import ArtemisContext
+from artemis.graph.state import State
 
 
 def test_operator_prompt_contract_matches_note_runtime_semantics():
@@ -76,3 +88,59 @@ def test_contract_strips_legacy_tool_literals():
 
     assert "wait_for_delay(seconds=" not in expected
     assert 'press_key(key="home"' not in expected
+
+
+def test_operator_prompt_includes_coordinate_grid_alignment_rule():
+    raw_template = load_operator_prompts()["main_template"]
+    default_prompt = apply_operator_prompt_contract(raw_template)
+    pure_visual_prompt = apply_operator_prompt_contract(
+        raw_template,
+        available_tools=frozenset({"click", "swipe", "long_press", "press_key", "wait_for_delay"}),
+    )
+
+    for prompt in (default_prompt, pure_visual_prompt):
+        assert "0–1000 coordinate grid (100 major / 50 minor lines)" in prompt
+        assert "exact geometric center of buttons" in prompt
+
+
+@pytest.mark.asyncio
+async def test_observation_prompt_component_draws_coordinate_grid_when_enabled(monkeypatch):
+    buf = io.BytesIO()
+    Image.new("RGB", (400, 800), color=(30, 30, 30)).save(buf, format="JPEG")
+    raw_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    raw_b64_snapshot = str(raw_b64)
+
+    component = ObservationPromptComponent()
+    state = State.initial("Tap calculator 5")
+    ctx = MagicMock(spec=ArtemisContext)
+
+    async def _render_center_pixel() -> tuple[int, int, int]:
+        builder = PromptBuilder()
+        await component(builder, state, ctx, latest_screenshot_b64=raw_b64, minimal_list="")
+        img_block = next(
+            part
+            for part in builder.human_parts
+            if isinstance(part, dict) and part.get("type") == "image_url"
+        )
+        encoded = img_block["image_url"]["url"].split(",", 1)[1]
+        with Image.open(io.BytesIO(base64.b64decode(encoded))) as rendered:
+            px = rendered.getpixel((200, 400))
+            assert isinstance(px, tuple)
+            return px[0], px[1], px[2]
+
+    monkeypatch.delenv("VISION_ONLY_MODE", raising=False)
+    monkeypatch.delenv("VISION_COORD_GRID", raising=False)
+    monkeypatch.setattr(settings, "VISION_ONLY_MODE", False)
+    monkeypatch.setattr(settings, "VISION_COORD_GRID", None)
+    px_normal = await _render_center_pixel()
+    assert max(abs(c - 30) for c in px_normal) <= 5
+
+    monkeypatch.setenv("VISION_ONLY_MODE", "true")
+    px_vision = await _render_center_pixel()
+    assert px_vision[2] > 80
+
+    monkeypatch.setenv("VISION_COORD_GRID", "false")
+    px_disabled = await _render_center_pixel()
+    assert max(abs(c - 30) for c in px_disabled) <= 5
+
+    assert raw_b64 == raw_b64_snapshot

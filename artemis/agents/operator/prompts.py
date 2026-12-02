@@ -22,7 +22,12 @@ from typing import NamedTuple
 from jinja2 import Environment, StrictUndefined, Template
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from artemis.config import VISION_ONLY_NOTICE, is_vision_only_mode, settings
+from artemis.config import (
+    VISION_ONLY_NOTICE,
+    is_vision_coord_grid_enabled,
+    is_vision_only_mode,
+    settings,
+)
 from artemis.tools.history import HISTORY_TOOL_NAMES
 from PIL import Image
 
@@ -397,11 +402,15 @@ class ObservationPromptComponent(PromptComponent):
         if clean_b64:
             if "," in clean_b64:
                 clean_b64 = clean_b64.split(",", 1)[1].strip()
+            grid_b64 = encode_image_for_llm(
+                clean_b64,
+                draw_coord_grid=is_vision_coord_grid_enabled(),
+            )
             builder.add_human_content("--- Current Screenshot ---")
             builder.add_human_content(
                 {
                     "type": "image_url",
-                    "image_url": {"url": f"data:image/jpeg;base64,{encode_image_for_llm(clean_b64)}"},
+                    "image_url": {"url": f"data:image/jpeg;base64,{grid_b64}"},
                 }
             )
         vision_only = bool(getattr(settings, "VISION_ONLY_MODE", False)) or is_vision_only_mode()

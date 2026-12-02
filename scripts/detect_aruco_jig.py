@@ -26,7 +26,7 @@ import time
 import cv2
 import numpy as np
 
-from artemis.config.settings import settings
+from artemis.config.settings import VALID_PHYSICAL_CAMERA_ROTATIONS, settings
 from artemis.interfaces.touch_api.aruco_crop import (
     COMMON_ARUCO_DICTS,
     ArucoCropConfig,
@@ -170,6 +170,60 @@ def _default_camera_index() -> int:
     return int(getattr(settings, "PHYSICAL_CAMERA_INDEX", 0))
 
 
+def _default_camera_rotation() -> int:
+    raw = os.environ.get("PHYSICAL_CAMERA_ROTATION")
+    if raw is not None:
+        cleaned = raw.strip().strip("\"'")
+        if cleaned:
+            try:
+                angle = int(cleaned)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid PHYSICAL_CAMERA_ROTATION={raw!r}; "
+                    "expected one of 0, 90, 180, or 270 degrees."
+                ) from exc
+            if angle not in VALID_PHYSICAL_CAMERA_ROTATIONS:
+                raise ValueError(
+                    f"Invalid PHYSICAL_CAMERA_ROTATION={angle}; "
+                    "expected one of 0, 90, 180, or 270 degrees."
+                )
+            return angle
+    configured = getattr(settings, "PHYSICAL_CAMERA_ROTATION", 0)
+    if isinstance(configured, bool):
+        raise ValueError(
+            "Invalid PHYSICAL_CAMERA_ROTATION; expected one of 0, 90, 180, or 270 degrees."
+        )
+    try:
+        angle = int(configured)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Invalid PHYSICAL_CAMERA_ROTATION={configured!r}; "
+            "expected one of 0, 90, 180, or 270 degrees."
+        ) from exc
+    if angle not in VALID_PHYSICAL_CAMERA_ROTATIONS:
+        raise ValueError(
+            f"Invalid PHYSICAL_CAMERA_ROTATION={angle}; "
+            "expected one of 0, 90, 180, or 270 degrees."
+        )
+    return angle
+
+
+def _rotate_frame_clockwise(frame: np.ndarray, degrees: int) -> np.ndarray:
+    """Rotates a camera frame clockwise by 0, 90, 180, or 270 degrees."""
+    if isinstance(degrees, bool) or degrees not in VALID_PHYSICAL_CAMERA_ROTATIONS:
+        raise ValueError(
+            f"Invalid PHYSICAL_CAMERA_ROTATION={degrees!r}; "
+            "expected one of 0, 90, 180, or 270 degrees."
+        )
+    if degrees == 0:
+        return frame
+    if degrees == 90:
+        return cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+    if degrees == 180:
+        return cv2.rotate(frame, cv2.ROTATE_180)
+    return cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -182,6 +236,16 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=_default_camera_index(),
         help="OpenCV camera index (defaults to PHYSICAL_CAMERA_INDEX).",
+    )
+    parser.add_argument(
+        "--rotate",
+        type=int,
+        choices=VALID_PHYSICAL_CAMERA_ROTATIONS,
+        default=_default_camera_rotation(),
+        help=(
+            "Clockwise rotation in degrees applied before ArUco detection "
+            "(0, 90, 180, or 270; defaults to PHYSICAL_CAMERA_ROTATION)."
+        ),
     )
     parser.add_argument(
         "--image",
@@ -254,6 +318,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         frame = capture_single_frame(args.camera_index)
 
+    frame = _rotate_frame_clockwise(frame, args.rotate)
+
     dict_names = [args.dict_name] if args.dict_name else None
     hits = scan_dictionaries(frame, dict_names=dict_names)
     if not hits:
@@ -288,6 +354,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("\nRecommended .env configuration:")
         print("USE_PHYSICAL_CAMERA=true")
         print(f"PHYSICAL_CAMERA_INDEX={args.camera_index}")
+        print(f"PHYSICAL_CAMERA_ROTATION={args.rotate}")
         print("USE_ARUCO_CROP=true")
         print(f"ARUCO_DICT={best.dict_name}")
         print(f"ARUCO_OUTPUT_WIDTH={args.width}")

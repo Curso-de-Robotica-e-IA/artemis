@@ -72,12 +72,14 @@ from artemis.config import (
     MemoryTranscriptConfig,
     StepSummarizerConfig,
     VISION_ONLY_NOTICE,
+    is_vision_coord_grid_enabled,
     is_vision_only_mode,
     load_agent_config,
     settings,
 )
 from artemis.context import ArtemisContext
 from artemis.controllers.unified_controller import UnifiedMobileController
+from artemis.data_engine.context_vars import CURRENT_TRACE_ID
 from artemis.data_engine.trace import trace
 from artemis.graph.perception import _check_injected_instruction_file
 from artemis.graph.state import State
@@ -184,6 +186,31 @@ class _TurnRecord:
                 # executing click: ..."); prefix only the ones that don't.
                 return {"status": "failed", "error": text if name in text else f"{name}: {text}"}
         return None
+
+
+def _serialize_flash_message(msg: BaseMessage) -> dict[str, Any]:
+    """Serialize a prompt message for DataEngine tracing, omitting inline image bytes."""
+    content = msg.content
+    if isinstance(content, list):
+        scrubbed: list[Any] = []
+        for block in content:
+            if isinstance(block, dict):
+                block_type = block.get("type")
+                if block_type == "image_url" or "image_url" in block:
+                    scrubbed.append({"type": "image_url", "image_url": {"url": "<image_omitted>"}})
+                elif block_type == "image":
+                    scrubbed.append({"type": "image", "data": "<image_omitted>"})
+                else:
+                    scrubbed.append(dict(block))
+            else:
+                scrubbed.append(block)
+        serialized_content: Any = scrubbed
+    else:
+        serialized_content = content
+    return {
+        "type": msg.type,
+        "content": serialized_content,
+    }
 
 
 class FlashRunner:
@@ -442,7 +469,10 @@ class FlashRunner:
             {"type": "text", "text": f"# CURRENT OBSERVATION [{ledger.elapsed_label()}]"}
         ]
         if img_bytes:
-            img_b64 = encode_image_for_llm(img_bytes)
+            img_b64 = encode_image_for_llm(
+                img_bytes,
+                draw_coord_grid=is_vision_coord_grid_enabled(),
+            )
             blocks.append({"type": "text", "text": "--- Current Screenshot ---"})
             blocks.append(
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}
@@ -601,11 +631,18 @@ class FlashRunner:
             return step_token_usage, True
         return self._estimate_token_usage(messages, raw_text), False
 
-    def _record_llm_trace(self, step_token_usage: dict, raw_text: str) -> None:
+    def _record_llm_trace(
+        self,
+        step_token_usage: dict,
+        raw_text: str,
+        *,
+        tail_message: BaseMessage | None = None,
+        tool_calls: list | None = None,
+    ) -> None:
         """Records the llm_call trace for this turn in the DataEngine."""
         if self.ctx.data_engine:
             current_step_id = getattr(self.ctx.data_engine, "current_step_id", None)
-            payload = {
+            payload: dict[str, Any] = {
                 "token_usage": step_token_usage,
                 "response": raw_text,
                 "node": "flashrunner",
@@ -614,13 +651,40 @@ class FlashRunner:
                 "total_tokens": step_token_usage.get("total_tokens", 0),
                 "context_base_tokens": step_token_usage.get("prompt_tokens", 0),
             }
+            if tail_message is not None:
+                payload["messages"] = [_serialize_flash_message(tail_message)]
+            if tool_calls:
+                payload["tool_calls"] = [
+                    {
+                        "name": str(tc.get("name", "")),
+                        "args": tc.get("args") or {},
+                    }
+                    if isinstance(tc, dict)
+                    else {
+                        "name": str(getattr(tc, "name", "")),
+                        "args": getattr(tc, "args", None) or {},
+                    }
+                    for tc in tool_calls
+                ]
             if self._llm and hasattr(self._llm, "_endpoint_key"):
                 payload["source"] = self._llm._endpoint_key()
+            raw_parent_id = CURRENT_TRACE_ID.get()
+            parent_trace_id: uuid.UUID | None = None
+            if raw_parent_id:
+                try:
+                    parent_trace_id = (
+                        raw_parent_id
+                        if isinstance(raw_parent_id, uuid.UUID)
+                        else uuid.UUID(str(raw_parent_id))
+                    )
+                except (ValueError, TypeError):
+                    parent_trace_id = None
             self.ctx.data_engine.record_trace(
                 type="llm_call",
                 name="FlashRunner",
                 payload=payload,
                 step_id=current_step_id,
+                parent_trace_id=parent_trace_id,
                 status="success",
             )
 
@@ -1309,9 +1373,13 @@ class FlashRunner:
                 messages=messages[:-1] if measured else None,
             )
 
-            self._record_llm_trace(step_token_usage, raw_text)
-
             tool_calls = self._resolve_tool_calls(response, raw_text)
+            self._record_llm_trace(
+                step_token_usage,
+                raw_text,
+                tail_message=tail,
+                tool_calls=tool_calls,
+            )
 
             if not tool_calls:
                 consecutive_no_tool_turns += 1

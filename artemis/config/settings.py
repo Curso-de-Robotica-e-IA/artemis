@@ -118,6 +118,9 @@ def is_placeholder_key(val: str | SecretStr | None) -> bool:
     return False
 
 
+VALID_PHYSICAL_CAMERA_ROTATIONS: tuple[int, ...] = (0, 90, 180, 270)
+
+
 class Settings(BaseSettings):
     """Centralized ARTEMIS runtime settings loaded from environment and .env files."""
 
@@ -215,6 +218,44 @@ class Settings(BaseSettings):
         if not cleaned:
             return 0
         return int(cleaned)
+
+    PHYSICAL_CAMERA_ROTATION: int = Field(
+        default=0,
+        description=(
+            "Clockwise rotation in degrees applied to raw physical camera frames before "
+            "ArUco detection and perspective warp (0, 90, 180, or 270; use 90 for "
+            "landscape camera mounts with the phone top on the left)."
+        ),
+    )
+
+    @field_validator("PHYSICAL_CAMERA_ROTATION", mode="before")
+    @classmethod
+    def _parse_physical_camera_rotation(cls, v: object) -> int:
+        if v is None:
+            return 0
+        if isinstance(v, bool):
+            raise ValueError(
+                "Invalid PHYSICAL_CAMERA_ROTATION; expected one of 0, 90, 180, or 270 degrees."
+            )
+        if isinstance(v, int):
+            angle = v
+        else:
+            cleaned = str(v).strip().strip("\"'")
+            if not cleaned:
+                return 0
+            try:
+                angle = int(cleaned)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid PHYSICAL_CAMERA_ROTATION={v!r}; "
+                    "expected one of 0, 90, 180, or 270 degrees."
+                ) from exc
+        if angle not in VALID_PHYSICAL_CAMERA_ROTATIONS:
+            raise ValueError(
+                f"Invalid PHYSICAL_CAMERA_ROTATION={angle}; "
+                "expected one of 0, 90, 180, or 270 degrees."
+            )
+        return angle
 
     USE_ARUCO_CROP: bool = Field(
         default=False,
@@ -337,7 +378,12 @@ class Settings(BaseSettings):
         ),
     )
 
-    @field_validator("RFNIT_PURE_VISUAL_INPUT", "DISABLE_ADB_LAUNCH_APP", mode="before")
+    @field_validator(
+        "RFNIT_PURE_VISUAL_INPUT",
+        "DISABLE_ADB_LAUNCH_APP",
+        "VISION_COORD_GRID",
+        mode="before",
+    )
     @classmethod
     def _parse_optional_bool_flag(cls, v: object, info: ValidationInfo) -> bool | None:
         if v is None:
@@ -354,7 +400,7 @@ class Settings(BaseSettings):
         raise ValueError(f"{info.field_name} must be a boolean value or empty.")
 
     PHYSICAL_CAMERA_FLUSH_FRAMES: int = Field(
-        default=6,
+        default=15,
         ge=1,
         le=30,
         description=(
@@ -362,8 +408,17 @@ class Settings(BaseSettings):
             "before capturing the live frame."
         ),
     )
+    PHYSICAL_CAMERA_DRAIN_MS: int = Field(
+        default=450,
+        ge=0,
+        description=(
+            "Minimum wall-clock duration in milliseconds to continuously drain buffered frames "
+            "via full read() calls from the persistent physical camera handle after "
+            "PHYSICAL_CAMERA_SETTLE_MS before capturing the live frame."
+        ),
+    )
     PHYSICAL_CAMERA_SETTLE_MS: int = Field(
-        default=500,
+        default=1500,
         ge=0,
         description=(
             "Minimum post-action settling delay in milliseconds when USE_PHYSICAL_CAMERA=true "
@@ -371,10 +426,20 @@ class Settings(BaseSettings):
         ),
     )
 
-    @field_validator("PHYSICAL_CAMERA_FLUSH_FRAMES", "PHYSICAL_CAMERA_SETTLE_MS", mode="before")
+    @field_validator(
+        "PHYSICAL_CAMERA_FLUSH_FRAMES",
+        "PHYSICAL_CAMERA_DRAIN_MS",
+        "PHYSICAL_CAMERA_SETTLE_MS",
+        mode="before",
+    )
     @classmethod
     def _parse_camera_runtime_int(cls, v: object, info: ValidationInfo) -> int:
-        default_val = 6 if info.field_name == "PHYSICAL_CAMERA_FLUSH_FRAMES" else 500
+        defaults = {
+            "PHYSICAL_CAMERA_FLUSH_FRAMES": 15,
+            "PHYSICAL_CAMERA_DRAIN_MS": 450,
+            "PHYSICAL_CAMERA_SETTLE_MS": 1500,
+        }
+        default_val = defaults.get(info.field_name or "", 1500)
         if v is None:
             return default_val
         if isinstance(v, bool):
@@ -491,6 +556,15 @@ class Settings(BaseSettings):
         description=(
             "If True, prompt omits XML/UI elements list for vision-only ablation"
             " studies while preserving DB telemetry and image data."
+        ),
+    )
+    VISION_COORD_GRID: bool | None = Field(
+        default=None,
+        description=(
+            "If True, overlays a semi-transparent 0-1000 coordinate grid "
+            "(major lines every 100 units with high-contrast top/left axis labels and "
+            "fainter minor lines every 50 units) onto LLM-bound screenshots without "
+            "modifying raw trace images. If unset (None), automatically follows VISION_ONLY_MODE."
         ),
     )
 
@@ -704,6 +778,21 @@ def is_vision_only_mode() -> bool:
     return bool(getattr(settings, "VISION_ONLY_MODE", False))
 
 
+def is_vision_coord_grid_enabled() -> bool:
+    """Returns whether the 0-1000 coordinate grid overlay is active for LLM screenshots.
+
+    Checks ``VISION_COORD_GRID`` in env, then ``settings.VISION_COORD_GRID``;
+    when unset (``None``), automatically follows :func:`is_vision_only_mode`.
+    """
+    env_flag = _parse_env_bool(os.environ.get("VISION_COORD_GRID"))
+    if env_flag is not None:
+        return env_flag
+    configured = getattr(settings, "VISION_COORD_GRID", None)
+    if configured is not None:
+        return bool(configured)
+    return is_vision_only_mode()
+
+
 def is_physical_camera_enabled() -> bool:
     """Returns whether USE_PHYSICAL_CAMERA is active via env or settings."""
     env_flag = _parse_env_bool(os.environ.get("USE_PHYSICAL_CAMERA"))
@@ -755,4 +844,17 @@ def get_physical_camera_settle_ms() -> int:
                 return max(0, int(cleaned))
             except ValueError:
                 pass
-    return max(0, int(getattr(settings, "PHYSICAL_CAMERA_SETTLE_MS", 500)))
+    return max(0, int(getattr(settings, "PHYSICAL_CAMERA_SETTLE_MS", 1500)))
+
+
+def get_physical_camera_drain_ms() -> int:
+    """Returns the post-settle continuous read() drain duration (ms) for physical cameras."""
+    raw = os.environ.get("PHYSICAL_CAMERA_DRAIN_MS")
+    if raw is not None:
+        cleaned = raw.strip().strip("\"'")
+        if cleaned:
+            try:
+                return max(0, int(cleaned))
+            except ValueError:
+                pass
+    return max(0, int(getattr(settings, "PHYSICAL_CAMERA_DRAIN_MS", 450)))

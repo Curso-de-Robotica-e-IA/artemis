@@ -26,6 +26,7 @@ import numpy as np
 from PIL import Image
 import pytest
 
+from artemis.config.settings import settings
 from artemis.interfaces.touch_api import server as touch_server
 from artemis.interfaces.touch_api.aruco_crop import (
     ArucoCropConfig,
@@ -105,7 +106,13 @@ def _build_synthetic_aruco_jig_frame(
 
 
 @pytest.fixture(autouse=True)
-def _reset_touch_api_camera_and_aruco():
+def _reset_touch_api_camera_and_aruco(monkeypatch):
+    monkeypatch.setenv("PHYSICAL_CAMERA_ROTATION", "0")
+    monkeypatch.setenv("PHYSICAL_CAMERA_DRAIN_MS", "0")
+    monkeypatch.setenv("PHYSICAL_CAMERA_SETTLE_MS", "0")
+    monkeypatch.setattr(settings, "PHYSICAL_CAMERA_ROTATION", 0)
+    monkeypatch.setattr(settings, "PHYSICAL_CAMERA_DRAIN_MS", 0)
+    monkeypatch.setattr(settings, "PHYSICAL_CAMERA_SETTLE_MS", 0)
     touch_server.close_physical_camera()
     touch_server.reset_aruco_homography_cache()
     yield

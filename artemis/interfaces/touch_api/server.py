@@ -39,7 +39,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from artemis.config.paths import get_env_file
-from artemis.config.settings import PROCESS_ENV_KEYS, settings
+from artemis.config.settings import PROCESS_ENV_KEYS, VALID_PHYSICAL_CAMERA_ROTATIONS, settings
 from artemis.context import ArtemisContext, DeviceContext, DevicePlatform
 from artemis.controllers.unified_controller import UnifiedMobileController
 from artemis.interfaces.touch_api.aruco_crop import (
@@ -78,18 +78,22 @@ __all__ = [
 _WM_SIZE_PATTERN = re.compile(r"(\d+)x(\d+)")
 _CAMERA_CAPTURE_LOCK = threading.Lock()
 _CAMERA_WARMUP_FRAMES = 2
-_CAMERA_FLUSH_FRAMES = 6
-_MIN_LIVE_FLUSH_GRABS = 4
-_LIVE_GRAB_THRESHOLD_S = 0.015
+_CAMERA_FLUSH_FRAMES = 15
+_CAMERA_DRAIN_MS = 450
+_CAMERA_SETTLE_MS = 1500
+_MIN_DRAIN_READS = 5
 _PERSISTENT_CAMERA_CAP: Any = None
 _PERSISTENT_CAMERA_INDEX: int | None = None
 _PERSISTENT_CAMERA_BACKEND: str | None = None
+_LAST_CAMERA_ROTATION: int | None = None
 _ARUCO_CROPPER = ArucoScreenCropper()
 _CAMERA_ENV_DEFAULTS: dict[str, Any] = {
     "USE_PHYSICAL_CAMERA": False,
     "PHYSICAL_CAMERA_INDEX": 0,
+    "PHYSICAL_CAMERA_ROTATION": 0,
     "PHYSICAL_CAMERA_FLUSH_FRAMES": _CAMERA_FLUSH_FRAMES,
-    "PHYSICAL_CAMERA_SETTLE_MS": 500,
+    "PHYSICAL_CAMERA_DRAIN_MS": _CAMERA_DRAIN_MS,
+    "PHYSICAL_CAMERA_SETTLE_MS": _CAMERA_SETTLE_MS,
     "USE_ARUCO_CROP": False,
     "ARUCO_DICT": "DICT_6X6_250",
     "ARUCO_OUTPUT_WIDTH": 720,
@@ -401,6 +405,62 @@ def _physical_camera_index() -> int:
     return index
 
 
+def _physical_camera_rotation() -> int:
+    """Returns the clockwise pre-ArUco rotation angle (0, 90, 180, or 270 degrees)."""
+    _refresh_camera_env_from_dotenv()
+    raw = os.environ.get("PHYSICAL_CAMERA_ROTATION")
+    if raw is not None:
+        cleaned = raw.strip().strip("\"'")
+        if cleaned:
+            try:
+                angle = int(cleaned)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid PHYSICAL_CAMERA_ROTATION={raw!r}; "
+                    "expected one of 0, 90, 180, or 270 degrees."
+                ) from exc
+            if angle not in VALID_PHYSICAL_CAMERA_ROTATIONS:
+                raise ValueError(
+                    f"Invalid PHYSICAL_CAMERA_ROTATION={angle}; "
+                    "expected one of 0, 90, 180, or 270 degrees."
+                )
+            return angle
+    configured = getattr(settings, "PHYSICAL_CAMERA_ROTATION", 0)
+    if isinstance(configured, bool):
+        raise ValueError(
+            "Invalid PHYSICAL_CAMERA_ROTATION; expected one of 0, 90, 180, or 270 degrees."
+        )
+    try:
+        angle = int(configured)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Invalid PHYSICAL_CAMERA_ROTATION={configured!r}; "
+            "expected one of 0, 90, 180, or 270 degrees."
+        ) from exc
+    if angle not in VALID_PHYSICAL_CAMERA_ROTATIONS:
+        raise ValueError(
+            f"Invalid PHYSICAL_CAMERA_ROTATION={angle}; "
+            "expected one of 0, 90, 180, or 270 degrees."
+        )
+    return angle
+
+
+def _rotate_frame_clockwise(frame: Any, degrees: int) -> Any:
+    """Rotates a camera frame clockwise by 0, 90, 180, or 270 degrees."""
+    if isinstance(degrees, bool) or degrees not in VALID_PHYSICAL_CAMERA_ROTATIONS:
+        raise ValueError(
+            f"Invalid PHYSICAL_CAMERA_ROTATION={degrees!r}; "
+            "expected one of 0, 90, 180, or 270 degrees."
+        )
+    if degrees == 0:
+        return frame
+    if degrees == 90:
+        return cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+    if degrees == 180:
+        return cv2.rotate(frame, cv2.ROTATE_180)
+    return cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+
+
 def _use_aruco_crop() -> bool:
     """Returns whether ``GET /screenshot`` should rectify and crop via ArUco markers."""
     _refresh_camera_env_from_dotenv()
@@ -480,23 +540,67 @@ def _physical_camera_settle_ms() -> int:
                 return max(0, int(cleaned))
             except ValueError:
                 pass
-    return max(0, int(getattr(settings, "PHYSICAL_CAMERA_SETTLE_MS", 500)))
+    return max(0, int(getattr(settings, "PHYSICAL_CAMERA_SETTLE_MS", _CAMERA_SETTLE_MS)))
 
 
-def _flush_persistent_camera_locked(cap: Any, max_grabs: int, deadline: float) -> bool:
-    """Drains stale DirectShow/UVC ring-buffer frames before reading the live frame."""
-    grabs = max(1, int(max_grabs))
-    for idx in range(grabs):
-        if time.monotonic() >= deadline:
+def _physical_camera_drain_ms() -> int:
+    """Returns the post-settle continuous read() drain duration (ms) for persistent capture."""
+    _refresh_camera_env_from_dotenv()
+    raw = os.environ.get("PHYSICAL_CAMERA_DRAIN_MS")
+    if raw is not None:
+        cleaned = raw.strip().strip("\"'")
+        if cleaned:
+            try:
+                return max(0, int(cleaned))
+            except ValueError:
+                pass
+    return max(0, int(getattr(settings, "PHYSICAL_CAMERA_DRAIN_MS", _CAMERA_DRAIN_MS)))
+
+
+def _camera_min_drain_reads(flush_frames: int | None = None) -> int:
+    """Returns the minimum number of full read() calls to drain from a persistent handle."""
+    resolved = _camera_flush_frames() if flush_frames is None else max(1, int(flush_frames))
+    return max(_MIN_DRAIN_READS, resolved // 2)
+
+
+def _is_valid_camera_frame(ret: Any, candidate: Any) -> bool:
+    """Returns whether an OpenCV VideoCapture read() returned a non-empty frame."""
+    if not ret or candidate is None:
+        return False
+    size = getattr(candidate, "size", 1)
+    return not (isinstance(size, int) and size <= 0)
+
+
+def _drain_persistent_camera_locked(
+    cap: Any,
+    min_reads: int,
+    drain_ms: int,
+    deadline: float,
+) -> bool:
+    """Time-bounded full-read() drain to clear stale DirectShow/MSMF ring-buffer frames."""
+    target_reads = max(1, int(min_reads))
+    drain_s = max(0, int(drain_ms)) / 1000.0
+    drain_start = time.monotonic()
+    reads_done = 0
+
+    while True:
+        now = time.monotonic()
+        if now >= deadline:
             return False
-        grab_start = time.monotonic()
-        if not cap.grab():
+        read_start = now
+        ret, candidate = cap.read()
+        if not _is_valid_camera_frame(ret, candidate):
             return False
-        grab_dt = time.monotonic() - grab_start
-        # Once buffered frames are drained, grab() blocks briefly for the next camera vsync.
-        if idx + 1 >= _MIN_LIVE_FLUSH_GRABS and grab_dt >= _LIVE_GRAB_THRESHOLD_S:
-            break
-    return True
+        reads_done += 1
+        after = time.monotonic()
+        elapsed = after - drain_start
+        # Never abort early on >25ms per-frame latency: drain both min_reads and drain_ms.
+        if reads_done >= target_reads and elapsed >= drain_s:
+            return True
+        if reads_done >= max(target_reads, _CAMERA_FLUSH_FRAMES) and (after - read_start) < 0.001:
+            remaining = min(0.01, drain_s - elapsed, deadline - after)
+            if remaining > 0:
+                time.sleep(remaining)
 
 
 def _aruco_crop_config() -> ArucoCropConfig:
@@ -536,11 +640,12 @@ def _open_video_capture(camera_index: int, backend: int | None) -> Any:
 
 def _release_persistent_camera_locked() -> None:
     """Releases the cached OpenCV VideoCapture handle (caller holds ``_CAMERA_CAPTURE_LOCK``)."""
-    global _PERSISTENT_CAMERA_CAP, _PERSISTENT_CAMERA_INDEX, _PERSISTENT_CAMERA_BACKEND
+    global _PERSISTENT_CAMERA_CAP, _PERSISTENT_CAMERA_INDEX, _PERSISTENT_CAMERA_BACKEND, _LAST_CAMERA_ROTATION
     cap = _PERSISTENT_CAMERA_CAP
     _PERSISTENT_CAMERA_CAP = None
     _PERSISTENT_CAMERA_INDEX = None
     _PERSISTENT_CAMERA_BACKEND = None
+    _LAST_CAMERA_ROTATION = None
     _ARUCO_CROPPER.clear()
     if cap is not None:
         try:
@@ -571,9 +676,15 @@ atexit.register(close_physical_camera)
 def _capture_camera_frame_sync(
     camera_index: int = 0,
     aruco_config: ArucoCropConfig | None = None,
+    rotation: int = 0,
 ) -> tuple[bytes, tuple[int, int] | None]:
     """Captures a single frame from the physical camera and encodes it as JPEG bytes."""
-    global _PERSISTENT_CAMERA_CAP, _PERSISTENT_CAMERA_INDEX, _PERSISTENT_CAMERA_BACKEND
+    global _PERSISTENT_CAMERA_CAP, _PERSISTENT_CAMERA_INDEX, _PERSISTENT_CAMERA_BACKEND, _LAST_CAMERA_ROTATION
+    if isinstance(rotation, bool) or rotation not in VALID_PHYSICAL_CAMERA_ROTATIONS:
+        raise ValueError(
+            f"Invalid PHYSICAL_CAMERA_ROTATION={rotation!r}; "
+            "expected one of 0, 90, 180, or 270 degrees."
+        )
     if not _CAMERA_CAPTURE_LOCK.acquire(timeout=10.0):
         raise TimeoutError(
             f"Physical camera (index {camera_index}) is busy; timed out waiting for camera lock."
@@ -587,6 +698,17 @@ def _capture_camera_frame_sync(
     deadline = time.monotonic() + 8.0
 
     try:
+        drain_ms = _physical_camera_drain_ms()
+        min_drain_reads = _camera_min_drain_reads()
+        deadline = time.monotonic() + max(8.0, (drain_ms / 1000.0) + 5.0)
+
+        if _LAST_CAMERA_ROTATION is not None and _LAST_CAMERA_ROTATION != rotation:
+            logger.info(
+                f"Physical camera rotation changed ({_LAST_CAMERA_ROTATION} -> {rotation}); "
+                "clearing cached ArUco homography."
+            )
+            _ARUCO_CROPPER.clear()
+
         if _PERSISTENT_CAMERA_CAP is not None and _PERSISTENT_CAMERA_INDEX != camera_index:
             logger.info(
                 f"Physical camera index changed ({_PERSISTENT_CAMERA_INDEX} -> {camera_index}); "
@@ -602,10 +724,14 @@ def _capture_camera_frame_sync(
                     opened_any = True
                     if reused_backend not in tried_backends:
                         tried_backends.append(reused_backend)
-                    flush_grabs = 1 if reused_backend == "MSMF" else _camera_flush_frames()
-                    if _flush_persistent_camera_locked(reused_cap, flush_grabs, deadline):
+                    if _drain_persistent_camera_locked(
+                        reused_cap,
+                        min_reads=min_drain_reads,
+                        drain_ms=drain_ms,
+                        deadline=deadline,
+                    ):
                         ret, candidate = reused_cap.read()
-                        if ret and candidate is not None and getattr(candidate, "size", 1) > 0:
+                        if _is_valid_camera_frame(ret, candidate):
                             frame = candidate
             except (cv2.error, RuntimeError, OSError) as exc:
                 logger.warning(
@@ -683,6 +809,8 @@ def _capture_camera_frame_sync(
                             cap.release()
                 if frame is not None:
                     break
+        if frame is not None:
+            _LAST_CAMERA_ROTATION = rotation
     finally:
         _CAMERA_CAPTURE_LOCK.release()
 
@@ -698,6 +826,8 @@ def _capture_camera_frame_sync(
             f"Physical camera (index {camera_index}) is disconnected, unavailable, or busy "
             f"(tried backends: {backends_desc})."
         )
+
+    frame = _rotate_frame_clockwise(frame, rotation)
 
     if aruco_config is not None:
         crop_result = _ARUCO_CROPPER.process_frame(
@@ -726,12 +856,14 @@ def _capture_camera_frame_sync(
 async def _capture_camera_screenshot(
     camera_index: int = 0,
     aruco_config: ArucoCropConfig | None = None,
+    rotation: int = 0,
 ) -> tuple[bytes, tuple[int, int] | None]:
     """Captures a single JPEG frame from the physical camera without blocking the event loop."""
+    timeout_s = max(15.0, (_physical_camera_drain_ms() / 1000.0) + 10.0)
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(_capture_camera_frame_sync, camera_index, aruco_config),
-            timeout=15.0,
+            asyncio.to_thread(_capture_camera_frame_sync, camera_index, aruco_config, rotation),
+            timeout=timeout_s,
         )
     except TimeoutError as exc:
         raise TimeoutError(
@@ -847,11 +979,16 @@ def create_touch_api_app(
             }
         use_camera = _use_physical_camera()
         camera_index: int | None = None
+        camera_rotation: int | None = None
         if use_camera:
             try:
                 camera_index = _physical_camera_index()
             except ValueError:
                 camera_index = None
+            try:
+                camera_rotation = _physical_camera_rotation()
+            except ValueError:
+                camera_rotation = None
         use_aruco = _use_aruco_crop() if use_camera else False
         aruco_dict: str | None = None
         if use_aruco:
@@ -866,6 +1003,7 @@ def create_touch_api_app(
                 "device": device_info,
                 "screenshot_source": "physical_camera" if use_camera else "adb",
                 "physical_camera_index": camera_index,
+                "physical_camera_rotation": camera_rotation,
                 "aruco_crop_enabled": use_aruco,
                 "aruco_dict": aruco_dict,
                 "aruco_homography_cached": (
@@ -920,10 +1058,12 @@ def create_touch_api_app(
                     await asyncio.sleep(remaining)
             try:
                 camera_index = _physical_camera_index()
+                camera_rotation = _physical_camera_rotation()
                 aruco_config = _aruco_crop_config() if _use_aruco_crop() else None
                 raw_bytes, dims = await _capture_camera_screenshot(
                     camera_index=camera_index,
                     aruco_config=aruco_config,
+                    rotation=camera_rotation,
                 )
             except (cv2.error, RuntimeError, OSError, ValueError, TimeoutError) as exc:
                 logger.error(f"GET /screenshot (physical camera) failed: {exc}")
@@ -932,14 +1072,16 @@ def create_touch_api_app(
                 )
 
             width, height = dims if dims is not None else (fallback_w, fallback_h)
+            rot_suffix = f", rot {camera_rotation}deg" if camera_rotation else ""
             if aruco_config is not None:
                 message = (
                     f"Captured ArUco-rectified physical camera screenshot ({width}x{height}, "
-                    f"index {camera_index}, dict {aruco_config.dict_name})."
+                    f"index {camera_index}{rot_suffix}, dict {aruco_config.dict_name})."
                 )
             else:
                 message = (
-                    f"Captured physical camera screenshot ({width}x{height}, index {camera_index})."
+                    f"Captured physical camera screenshot ({width}x{height}, "
+                    f"index {camera_index}{rot_suffix})."
                 )
         else:
             if _PERSISTENT_CAMERA_CAP is not None:
@@ -1166,7 +1308,10 @@ def main() -> None:
     use_camera = _use_physical_camera()
     if use_camera:
         try:
+            rotation = _physical_camera_rotation()
             capture_desc = f"physical_camera (index {_physical_camera_index()}"
+            if rotation:
+                capture_desc += f", rotate={rotation}deg"
             if _use_aruco_crop():
                 cfg = _aruco_crop_config()
                 capture_desc += f", aruco={cfg.dict_name} -> {cfg.output_width}x{cfg.output_height}"

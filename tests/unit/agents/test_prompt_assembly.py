@@ -203,6 +203,127 @@ def test_flash_without_manage_app_and_input_text_teaches_visual_keyboard_typing(
     assert not _tool_refs(out, "input_text")
 
 
+def test_flash_standard_adb_mode_unchanged_and_omits_pure_visual_rules():
+    out = _render_flash(
+        frozenset(
+            {
+                "click",
+                "click_sequence",
+                "long_press",
+                "swipe",
+                "press_key",
+                "input_text",
+                "manage_app",
+                "wait_for_delay",
+            }
+        )
+    )
+    assert "**App Launching**" in out
+    assert (
+        "When coordinate grid lines are visible on the screenshot, use them to read the "
+        "exact geometric center of the target button and avoid edges or gaps near adjacent keys."
+        in out
+    )
+    assert (
+        '4. **App Launching**: To start or reset an application, always use '
+        '`manage_app(action="launch", app_name="...")` or `action="stop"`. '
+        "Do not manually swipe across home screens." in out
+    )
+    assert "**Visual Navigation Only**" not in out
+    assert "**On-Screen Virtual Keyboard Typing**" not in out
+    assert "**Splash / Loading Screen Wait**" not in out
+    assert "tap at most one key or calculator button per turn" not in out
+    assert "{%" not in out
+
+
+def test_flash_pure_visual_mode_enforces_priority_recovery_and_single_key_typing():
+    out = _render_flash(
+        frozenset(
+            {
+                "click",
+                "click_sequence",
+                "long_press",
+                "swipe",
+                "press_key",
+                "wait_for_delay",
+            }
+        )
+    )
+    p1 = out.index("**Priority 1 — Home Screen**")
+    p2 = out.index("**Priority 2 — App Drawer**")
+    p3 = out.index("**Priority 3 — Launcher Search**")
+    p4 = out.index("**Wrong-App / Unintended Dialog Recovery**")
+    p5 = out.index("**Splash / Loading Screen Wait**")
+    assert p1 < p2 < p3 < p4 < p5
+
+    assert (
+        "When coordinate grid lines are visible on the screenshot, use them to read the "
+        "exact geometric center of the target button and avoid edges or gaps near adjacent keys."
+        in out
+    )
+    assert "quick single tap on the center of the icon" in out
+    assert "never use `long_press` to launch an app" in out
+    assert "wherever the device launcher places it" in out
+    assert (
+        "tap near the center of that search control—avoiding outer edges "
+        "near neighboring app icons" in out
+    )
+    assert "do NOT tap `OK` or `Allow`" in out
+    assert "immediately press `HOME` or `BACK` using `press_key`" in out
+    assert (
+        "do NOT blindly tap where controls are expected—call `wait_for_delay` "
+        "for the app interface to finish loading before tapping controls" in out
+    )
+    assert (
+        "tap at most one key or calculator button per turn—never batch multiple "
+        "keys or buttons in `click_sequence`" in out
+    )
+    assert "2-3 unmistakably clear keys" not in out
+
+    visual_rules = out[
+        out.index("4. **Visual Navigation Only**") : out.index("# 6. TERMINATION PROTOCOL")
+    ]
+    assert re.search(r"\[\s*\d+\s*,\s*\d+\s*\]", visual_rules) is None
+    assert not _tool_refs(out, "manage_app")
+    assert not _tool_refs(out, "input_text")
+
+
+@pytest.mark.parametrize(
+    "omitted_tool",
+    ("swipe", "press_key", "click_sequence", "wait_for_delay"),
+)
+def test_flash_pure_visual_omitted_tool_leaves_no_reference(omitted_tool):
+    base = frozenset(
+        {
+            "click",
+            "click_sequence",
+            "long_press",
+            "swipe",
+            "press_key",
+            "wait_for_delay",
+        }
+    )
+    out = _render_flash(base - {omitted_tool})
+    assert f"`{omitted_tool}`" not in out
+    assert not _tool_refs(out, omitted_tool)
+    assert "{%" not in out
+    assert "**Visual Navigation Only**" in out
+    assert "**On-Screen Virtual Keyboard Typing**" in out
+
+    expected_fallbacks = {
+        "swipe": "scroll upward from the Home screen",
+        "press_key": "press `HOME` or use the on-screen Home/Back navigation control",
+        "click_sequence": "never batch multiple keys or buttons in a single turn",
+        "wait_for_delay": "do NOT wait for the keyboard to appear",
+    }
+    assert expected_fallbacks[omitted_tool] in out
+    if omitted_tool == "wait_for_delay":
+        assert (
+            "do NOT blindly tap where controls are expected—wait for the app "
+            "interface to finish loading before tapping controls" in out
+        )
+
+
 def test_operator_prompt_pure_visual_mode_teaches_keyboard_typing_without_leaking_removed_tools():
     template = load_operator_prompts()["main_template"]
     out = apply_operator_prompt_contract(

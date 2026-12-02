@@ -15,6 +15,7 @@
 """Unit tests for Universal FlashRunner."""
 
 import base64
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 import pytest
@@ -78,6 +79,26 @@ def test_flash_runner_tools_initialization(mock_context, monkeypatch):
         assert "list_notes" not in tool_names
         assert tool_names[:2] == ["click", "click_sequence"]
 
+        prompt = runner._render_system_prompt(tools)
+        assert "**App Launching**" in prompt
+        assert (
+            "When coordinate grid lines are visible on the screenshot, use them to read the "
+            "exact geometric center of the target button and avoid edges or gaps near adjacent keys."
+            in prompt
+        )
+        assert (
+            '4. **App Launching**: To start or reset an application, always use '
+            '`manage_app(action="launch", app_name="...")` or `action="stop"`. '
+            "Do not manually swipe across home screens." in prompt
+        )
+        assert "**Visual Navigation Only**" not in prompt
+        assert "**Priority 1 — Home Screen**" not in prompt
+        assert "**Wrong-App / Unintended Dialog Recovery**" not in prompt
+        assert "**On-Screen Virtual Keyboard Typing**" not in prompt
+        assert "without the on-screen virtual keyboard" not in prompt
+        assert "tap at most one key or calculator button per turn" not in prompt
+        assert "**Splash / Loading Screen Wait**" not in prompt
+
 
 def test_flash_runner_pure_visual_input_mode_hides_launch_and_input_text_and_teaches_keyboard(
     mock_context, monkeypatch
@@ -98,17 +119,93 @@ def test_flash_runner_pure_visual_input_mode_hides_launch_and_input_text_and_tea
         tool_names = [t.name for t in tools]
         assert "manage_app" not in tool_names
         assert "input_text" not in tool_names
-        assert {"click", "click_sequence", "swipe", "press_key"} <= set(tool_names)
+        assert "wait_for_delay" in tool_names
+        assert {"click", "click_sequence", "long_press", "swipe", "press_key"} <= set(tool_names)
 
         prompt = runner._render_system_prompt(tools)
         assert "**App Launching**" not in prompt
         assert "`manage_app`" not in prompt
         assert "`input_text`" not in prompt
         assert "**Visual Navigation Only**" in prompt
+
+        p1 = prompt.index("**Priority 1 — Home Screen**")
+        p2 = prompt.index("**Priority 2 — App Drawer**")
+        p3 = prompt.index("**Priority 3 — Launcher Search**")
+        p4 = prompt.index("**Wrong-App / Unintended Dialog Recovery**")
+        assert p1 < p2 < p3 < p4
+
+        assert (
+            "When coordinate grid lines are visible on the screenshot, use them to read the "
+            "exact geometric center of the target button and avoid edges or gaps near adjacent keys."
+            in prompt
+        )
+        assert "quick single tap on the center of the icon" in prompt
+        assert "never use `long_press` to launch an app" in prompt
+        assert "open the app drawer (use `swipe` upward from the Home screen)" in prompt
+        assert "wherever the device launcher places it" in prompt
+        assert (
+            "tap near the center of that search control—avoiding outer edges "
+            "near neighboring app icons" in prompt
+        )
+        assert "do NOT tap `OK` or `Allow`" in prompt
+        assert "immediately press `HOME` or `BACK` using `press_key`" in prompt
+        assert "**Splash / Loading Screen Wait**" in prompt
+        assert (
+            "do NOT blindly tap where controls are expected—call `wait_for_delay` "
+            "for the app interface to finish loading before tapping controls" in prompt
+        )
+
         assert "**On-Screen Virtual Keyboard Typing**" in prompt
         assert "tap each character key individually one by one on the virtual keyboard" in prompt
-        assert "Prefer tapping one character key per turn" in prompt
+        assert (
+            "If a search screen or input field is visible without the on-screen virtual keyboard"
+            in prompt
+        )
+        assert "do NOT call `wait_for_delay` waiting for the keyboard to appear" in prompt
+        assert (
+            'immediately tap directly inside the "Search" / text input field to focus it '
+            "and bring up the keyboard" in prompt
+        )
+        assert (
+            "tap at most one key or calculator button per turn—never batch multiple "
+            "keys or buttons in `click_sequence`" in prompt
+        )
+        assert (
+            "verify on the next screenshot that the expected character or digit "
+            "appeared on screen before tapping the next key" in prompt
+        )
+        assert "2-3 unmistakably clear keys" not in prompt
         assert "Never end a turn with only text announcing what you are going to type" in prompt
+
+        visual_rules = prompt[
+            prompt.index("4. **Visual Navigation Only**") : prompt.index(
+                "# 6. TERMINATION PROTOCOL"
+            )
+        ]
+        assert re.search(r"\[\s*\d+\s*,\s*\d+\s*\]", visual_rules) is None
+
+        prompt_without_wait = runner._render_system_prompt(
+            [t for t in tools if t.name != "wait_for_delay"]
+        )
+        assert "`wait_for_delay`" not in prompt_without_wait
+        assert (
+            "If a search screen or input field is visible without the on-screen virtual keyboard, "
+            "do NOT wait for the keyboard to appear" in prompt_without_wait
+        )
+        assert (
+            'immediately tap directly inside the "Search" / text input field to focus it '
+            "and bring up the keyboard" in prompt_without_wait
+        )
+        assert (
+            "do NOT blindly tap where controls are expected—wait for the app interface "
+            "to finish loading before tapping controls" in prompt_without_wait
+        )
+
+        for omitted in ("swipe", "press_key", "click_sequence"):
+            omitted_prompt = runner._render_system_prompt(
+                [t for t in tools if t.name != omitted]
+            )
+            assert f"`{omitted}`" not in omitted_prompt
 
 
 # --- Post-action screenshot fallback (failed action / unknown tool) ----------------

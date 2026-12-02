@@ -20,7 +20,7 @@ import io
 import pytest
 from PIL import Image
 
-from artemis.utils.image_scaling import encode_image_for_llm
+from artemis.utils.image_scaling import draw_coordinate_grid, encode_image_for_llm
 
 
 def _create_test_image_bytes(width: int, height: int, color: tuple = (255, 0, 0)) -> bytes:
@@ -154,3 +154,102 @@ def test_encode_image_falls_back_to_env_when_omitted_in_jsonc(tmp_path, monkeypa
     b64_default = encode_image_for_llm(raw)
     with Image.open(io.BytesIO(base64.b64decode(b64_default))) as im:
         assert max(im.width, im.height) == 1280
+
+
+def test_draw_coordinate_grid_draws_lines_labels_without_mutating_input():
+    img = Image.new("RGB", (500, 1000), color=(20, 20, 20))
+    original_bytes = img.tobytes()
+
+    out = draw_coordinate_grid(img)
+    assert out.size == (500, 1000)
+    assert out.mode == "RGB"
+    assert img.tobytes() == original_bytes
+
+    for coord in range(100, 1000, 100):
+        x = int(round(coord / 1000.0 * 500))
+        y = int(round(coord / 1000.0 * 1000))
+        vx_pixel = out.getpixel((x, 525))
+        hy_pixel = out.getpixel((262, y))
+        assert isinstance(vx_pixel, tuple)
+        assert isinstance(hy_pixel, tuple)
+        assert 20 < vx_pixel[2] < 255
+        assert 20 < hy_pixel[2] < 255
+
+    sample_major = out.getpixel((100, 525))
+    assert isinstance(sample_major, tuple)
+    for minor_coord in range(50, 1000, 100):
+        mx = int(round(minor_coord / 1000.0 * 500))
+        my = int(round(minor_coord / 1000.0 * 1000))
+        mv_pixel = out.getpixel((mx, 525))
+        mh_pixel = out.getpixel((262, my))
+        assert isinstance(mv_pixel, tuple)
+        assert isinstance(mh_pixel, tuple)
+        assert 20 < mv_pixel[2] < sample_major[2] < 255
+        assert 20 < mh_pixel[2] < sample_major[2] < 255
+
+    assert out.getpixel((62, 325)) == (20, 20, 20)
+
+    top_label_has_text = any(
+        isinstance(px := out.getpixel((px_x, px_y)), tuple) and px[0] > 200
+        for px_x in range(240, 260)
+        for px_y in range(1, 22)
+    )
+    left_label_has_text = any(
+        isinstance(px := out.getpixel((px_x, px_y)), tuple) and px[0] > 200
+        for px_x in range(1, 30)
+        for px_y in range(490, 510)
+    )
+    assert top_label_has_text
+    assert left_label_has_text
+
+    # On light themes, minor lines remain fainter than major lines and labels retain dark outlines.
+    light = Image.new("RGB", (500, 1000), color=(245, 245, 245))
+    out_light = draw_coordinate_grid(light)
+    major_light = out_light.getpixel((100, 525))
+    minor_light = out_light.getpixel((75, 525))
+    assert isinstance(major_light, tuple)
+    assert isinstance(minor_light, tuple)
+    assert major_light[0] < minor_light[0] < 245
+
+    top_has_dark_outline = any(
+        isinstance(px := out_light.getpixel((px_x, px_y)), tuple) and px[0] < 40
+        for px_x in range(240, 260)
+        for px_y in range(1, 22)
+    )
+    top_has_bright_text = any(
+        isinstance(px := out_light.getpixel((px_x, px_y)), tuple) and px[0] > 200
+        for px_x in range(240, 260)
+        for px_y in range(1, 22)
+    )
+    assert top_has_dark_outline
+    assert top_has_bright_text
+
+
+def test_encode_image_for_llm_with_draw_coord_grid():
+    raw = _create_test_image_bytes(600, 1200, color=(30, 30, 30))
+
+    b64_plain = encode_image_for_llm(raw, max_dim=1200, draw_coord_grid=False)
+    b64_grid = encode_image_for_llm(raw, max_dim=1200, draw_coord_grid=True)
+    assert b64_grid != b64_plain
+
+    with Image.open(io.BytesIO(base64.b64decode(b64_plain))) as plain_im:
+        assert plain_im.size == (600, 1200)
+        plain_center = plain_im.getpixel((300, 600))
+        assert isinstance(plain_center, tuple)
+        assert max(abs(c - 30) for c in plain_center) <= 5
+
+    with Image.open(io.BytesIO(base64.b64decode(b64_grid))) as grid_im:
+        assert grid_im.size == (600, 1200)
+        grid_center = grid_im.getpixel((300, 600))
+        minor_px = grid_im.getpixel((90, 390))
+        off_grid = grid_im.getpixel((75, 390))
+        assert isinstance(grid_center, tuple)
+        assert isinstance(minor_px, tuple)
+        assert isinstance(off_grid, tuple)
+        assert grid_center[2] > 80
+        assert 45 < minor_px[2] < grid_center[2]
+        assert max(abs(c - 30) for c in off_grid) <= 5
+
+    assert encode_image_for_llm(b"IMG", draw_coord_grid=True) == base64.b64encode(b"IMG").decode(
+        "utf-8"
+    )

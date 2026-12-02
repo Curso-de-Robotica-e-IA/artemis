@@ -60,6 +60,411 @@ class SafeJSONEncoder(json.JSONEncoder):
 
 logger = get_logger(__name__)
 
+TASK_EXECUTION_AUDIT_VIEW_SQL = """
+CREATE VIEW task_execution_audit AS
+WITH session_arch AS (
+    SELECT
+        s.session_id,
+        s.initial_goal AS task_prompt,
+        s.start_time AS session_start_time,
+        CASE
+            WHEN EXISTS (
+                SELECT 1
+                FROM traces ft
+                WHERE ft.session_id = s.session_id
+                  AND ft.name = 'FlashRunner'
+            ) THEN 'flash'
+            ELSE 'multi_agent'
+        END AS architecture
+    FROM sessions s
+),
+agent_turns AS (
+    SELECT
+        t.trace_id,
+        t.session_id,
+        t.step_id,
+        t.parent_trace_id,
+        t.name AS trace_name,
+        t.timestamp,
+        t.payload,
+        sa.task_prompt,
+        sa.session_start_time,
+        sa.architecture,
+        CASE
+            WHEN t.name = 'FlashRunner' OR p.name = 'FlashRunner' THEN 'FlashRunner'
+            WHEN lower(coalesce(p.name, t.name)) = 'operator' THEN 'Operator'
+            WHEN lower(coalesce(p.name, t.name)) = 'planner' THEN 'Planner'
+            WHEN lower(coalesce(p.name, t.name)) = 'checker' THEN 'Checker'
+            WHEN lower(coalesce(p.name, t.name)) = 'explorer' THEN 'Explorer'
+            WHEN lower(coalesce(p.name, t.name)) = 'diagnoser' THEN 'Diagnoser'
+            WHEN lower(coalesce(p.name, t.name)) = 'outputter' THEN 'Outputter'
+            WHEN lower(coalesce(p.name, t.name)) = 'summarizer' THEN 'Summarizer'
+            WHEN lower(coalesce(p.name, t.name)) = 'validator' THEN 'Validator'
+            ELSE coalesce(p.name, t.name)
+        END AS agent_name,
+        st.action_taken AS step_action_taken,
+        img.ui_tree AS step_ui_tree,
+        ROW_NUMBER() OVER (
+            PARTITION BY t.session_id
+            ORDER BY t.timestamp ASC, t.trace_id ASC
+        ) AS turn_number,
+        ROW_NUMBER() OVER (
+            PARTITION BY t.session_id, t.step_id, coalesce(p.name, t.name)
+            ORDER BY t.timestamp DESC, t.trace_id DESC
+        ) AS step_agent_rev_rank,
+        LEAD(t.timestamp) OVER (
+            PARTITION BY t.session_id, coalesce(t.parent_trace_id, t.name)
+            ORDER BY t.timestamp ASC, t.trace_id ASC
+        ) AS next_sibling_ts
+    FROM traces t
+    JOIN session_arch sa ON sa.session_id = t.session_id
+    LEFT JOIN traces p ON t.parent_trace_id = p.trace_id
+    LEFT JOIN steps st ON t.step_id = st.step_id
+    LEFT JOIN images img ON img.image_name = st.pre_image_name
+    WHERE t.type = 'llm_call'
+      AND t.name NOT IN (
+          'llm_usage',
+          'llm_fallback',
+          'llm_retry',
+          'llm_pause',
+          'llm_gave_up',
+          'llm_stream_reset',
+          'llm_stream_downgrade'
+      )
+      AND (
+          t.name = 'FlashRunner'
+          OR (p.type = 'agent' AND p.name != 'FlashRunner')
+          OR (
+              t.parent_trace_id IS NULL
+              AND lower(t.name) IN (
+                  'operator',
+                  'planner',
+                  'checker',
+                  'explorer',
+                  'diagnoser',
+                  'outputter',
+                  'summarizer'
+              )
+          )
+      )
+),
+parsed_msg AS (
+    SELECT
+        at.*,
+        json_valid(at.payload) AS payload_is_json,
+        CASE
+            WHEN json_valid(at.payload)
+                 AND json_type(at.payload, '$.messages') = 'array'
+                 AND json_array_length(at.payload, '$.messages') > 0
+            THEN 1
+            ELSE 0
+        END AS has_messages,
+        CASE
+            WHEN json_valid(at.payload)
+                 AND json_type(at.payload, '$.messages') = 'array'
+            THEN (
+                SELECT m.value
+                FROM json_each(at.payload, '$.messages') AS m
+                WHERE lower(coalesce(
+                    json_extract(m.value, '$.type'),
+                    json_extract(m.value, '$.role'),
+                    ''
+                )) IN ('human', 'user')
+                  AND coalesce(json_extract(m.value, '$.content'), '') NOT IN (
+                      'Now provide your structured verdict report.',
+                      'This is your final iteration; provide your structured verdict report now.'
+                  )
+                ORDER BY CAST(m.key AS INTEGER) DESC
+                LIMIT 1
+            )
+            ELSE NULL
+        END AS last_human_msg,
+        CASE
+            WHEN at.step_ui_tree IS NULL OR trim(at.step_ui_tree) = '' THEN 0
+            WHEN json_valid(at.step_ui_tree) THEN
+                CASE
+                    WHEN json_type(at.step_ui_tree) = 'array' THEN
+                        CASE WHEN json_array_length(at.step_ui_tree) > 0 THEN 1 ELSE 0 END
+                    WHEN json_type(at.step_ui_tree) = 'object' THEN
+                        CASE WHEN at.step_ui_tree != '{}' THEN 1 ELSE 0 END
+                    WHEN json_type(at.step_ui_tree) = 'text' THEN
+                        CASE
+                            WHEN length(trim(coalesce(json_extract(at.step_ui_tree, '$'), ''))) > 0
+                            THEN 1
+                            ELSE 0
+                        END
+                    ELSE 0
+                END
+            ELSE 1
+        END AS has_step_ui_tree
+    FROM agent_turns at
+),
+parsed_text AS (
+    SELECT
+        pm.*,
+        CASE
+            WHEN pm.last_human_msg IS NULL THEN NULL
+            WHEN json_type(pm.last_human_msg, '$.content') = 'text'
+                THEN json_extract(pm.last_human_msg, '$.content')
+            WHEN json_type(pm.last_human_msg, '$.content') = 'array'
+                THEN (
+                    SELECT group_concat(
+                        CASE
+                            WHEN b.type = 'text' THEN b.value
+                            WHEN b.type = 'object'
+                                 AND coalesce(json_extract(b.value, '$.type'), '') != 'image_url'
+                                 AND json_extract(b.value, '$.text') IS NOT NULL
+                                THEN json_extract(b.value, '$.text')
+                            ELSE NULL
+                        END,
+                        char(10)
+                    )
+                    FROM json_each(pm.last_human_msg, '$.content') AS b
+                )
+            ELSE NULL
+        END AS last_human_text
+    FROM parsed_msg pm
+),
+classified AS (
+    SELECT
+        pt.*,
+        CASE
+            WHEN pt.has_messages = 1 THEN
+                CASE
+                    WHEN instr(coalesce(pt.last_human_text, ''), 'Visible UI Elements') > 0
+                      OR instr(coalesce(pt.last_human_text, ''), '# Final Screen Elements') > 0
+                      OR instr(coalesce(pt.last_human_text, ''), '<hierarchy') > 0
+                      OR instr(coalesce(pt.last_human_text, ''), '<node') > 0
+                    THEN 1
+                    ELSE 0
+                END
+            ELSE pt.has_step_ui_tree
+        END AS ui_tree_sent,
+        CASE
+            WHEN instr(coalesce(pt.last_human_text, ''), '--- Visible UI Elements ---') > 0
+                THEN instr(pt.last_human_text, '--- Visible UI Elements ---')
+            WHEN instr(coalesce(pt.last_human_text, ''), 'Visible UI Elements') > 0
+                THEN instr(pt.last_human_text, 'Visible UI Elements')
+            WHEN instr(coalesce(pt.last_human_text, ''), '# Final Screen Elements') > 0
+                THEN instr(pt.last_human_text, '# Final Screen Elements')
+            WHEN instr(coalesce(pt.last_human_text, ''), '<hierarchy') > 0
+                THEN instr(pt.last_human_text, '<hierarchy')
+            WHEN instr(coalesce(pt.last_human_text, ''), '<node') > 0
+                THEN instr(pt.last_human_text, '<node')
+            ELSE 0
+        END AS ui_marker_pos
+    FROM parsed_text pt
+)
+SELECT
+    c.session_id,
+    c.task_prompt,
+    c.architecture,
+    c.agent_name,
+    c.turn_number,
+    c.timestamp,
+    c.ui_tree_sent,
+    CASE WHEN c.ui_tree_sent = 1 THEN 'ui_elements' ELSE 'vision_only' END AS ui_mode,
+    CASE
+        WHEN c.ui_tree_sent = 0 THEN 'NONE (Pure Visual)'
+        WHEN c.has_messages = 1 AND c.ui_marker_pos > 0 THEN
+            CASE
+                WHEN instr(
+                    substr(c.last_human_text, c.ui_marker_pos + 1),
+                    char(10) || '--- '
+                ) > 0
+                THEN substr(
+                    substr(
+                        c.last_human_text,
+                        c.ui_marker_pos,
+                        instr(
+                            substr(c.last_human_text, c.ui_marker_pos + 1),
+                            char(10) || '--- '
+                        )
+                    ),
+                    1,
+                    500
+                )
+                ELSE substr(c.last_human_text, c.ui_marker_pos, 500)
+            END
+        WHEN c.has_step_ui_tree = 1 THEN
+            substr(
+                CASE
+                    WHEN json_valid(c.step_ui_tree) AND json_type(c.step_ui_tree) = 'text'
+                        THEN json_extract(c.step_ui_tree, '$')
+                    ELSE c.step_ui_tree
+                END,
+                1,
+                500
+            )
+        ELSE 'NONE (Pure Visual)'
+    END AS ui_context_preview,
+    coalesce(
+        CASE
+            WHEN c.payload_is_json
+                 AND json_type(c.payload, '$.tool_calls') = 'array'
+                 AND json_array_length(c.payload, '$.tool_calls') > 0
+            THEN (
+                SELECT group_concat(
+                    coalesce(json_extract(tc.value, '$.name'), 'tool')
+                    || '('
+                    || coalesce(json_extract(tc.value, '$.args'), '{}')
+                    || ')',
+                    '; '
+                )
+                FROM json_each(c.payload, '$.tool_calls') AS tc
+            )
+            ELSE NULL
+        END,
+        CASE
+            WHEN c.payload_is_json
+                 AND json_type(c.payload, '$.response[0].tool_calls') = 'array'
+                 AND json_array_length(c.payload, '$.response[0].tool_calls') > 0
+            THEN (
+                SELECT group_concat(
+                    coalesce(json_extract(tc.value, '$.name'), 'tool')
+                    || '('
+                    || coalesce(json_extract(tc.value, '$.args'), '{}')
+                    || ')',
+                    '; '
+                )
+                FROM json_each(c.payload, '$.response[0].tool_calls') AS tc
+            )
+            ELSE NULL
+        END,
+        CASE
+            WHEN c.payload_is_json
+                 AND json_type(c.payload, '$.response[0].additional_kwargs.tool_calls') = 'array'
+                 AND json_array_length(c.payload, '$.response[0].additional_kwargs.tool_calls') > 0
+            THEN (
+                SELECT group_concat(
+                    coalesce(
+                        json_extract(tc.value, '$.function.name'),
+                        json_extract(tc.value, '$.name'),
+                        'tool'
+                    )
+                    || '('
+                    || coalesce(
+                        json_extract(tc.value, '$.function.arguments'),
+                        json_extract(tc.value, '$.args'),
+                        '{}'
+                    )
+                    || ')',
+                    '; '
+                )
+                FROM json_each(c.payload, '$.response[0].additional_kwargs.tool_calls') AS tc
+            )
+            ELSE NULL
+        END,
+        CASE
+            WHEN c.step_action_taken IS NOT NULL
+                 AND json_valid(c.step_action_taken)
+                 AND json_type(c.step_action_taken) = 'object'
+                 AND (c.agent_name = 'FlashRunner' OR c.step_agent_rev_rank = 1)
+            THEN coalesce(json_extract(c.step_action_taken, '$.action'), 'action')
+                 || '('
+                 || coalesce(
+                     json_extract(c.step_action_taken, '$.args'),
+                     json_extract(c.step_action_taken, '$.coordinates'),
+                     '{}'
+                 )
+                 || ')'
+            WHEN c.step_action_taken IS NOT NULL
+                 AND json_valid(c.step_action_taken)
+                 AND json_type(c.step_action_taken) = 'array'
+                 AND json_array_length(c.step_action_taken) > 0
+                 AND c.step_agent_rev_rank = 1
+            THEN (
+                SELECT group_concat(
+                    coalesce(json_extract(a.value, '$.action'), 'action')
+                    || '('
+                    || CASE
+                        WHEN json_extract(a.value, '$.normalized_coordinates') IS NOT NULL
+                            THEN 'coords=' || json_extract(a.value, '$.normalized_coordinates')
+                                 || coalesce(
+                                     ', target=' || json_quote(
+                                         json_extract(a.value, '$.target_description')
+                                     ),
+                                     ''
+                                 )
+                        WHEN json_extract(a.value, '$.coordinates') IS NOT NULL
+                            THEN 'coords=' || json_extract(a.value, '$.coordinates')
+                                 || coalesce(
+                                     ', target=' || json_quote(
+                                         json_extract(a.value, '$.target_description')
+                                     ),
+                                     ''
+                                 )
+                        WHEN json_extract(a.value, '$.time_in_ms') IS NOT NULL
+                            THEN json_extract(a.value, '$.time_in_ms') || 'ms'
+                        WHEN json_extract(a.value, '$.keycode') IS NOT NULL
+                            THEN 'keycode=' || json_quote(json_extract(a.value, '$.keycode'))
+                        WHEN json_extract(a.value, '$.text') IS NOT NULL
+                            THEN 'text=' || json_quote(json_extract(a.value, '$.text'))
+                        WHEN json_extract(a.value, '$.args') IS NOT NULL
+                            THEN json_extract(a.value, '$.args')
+                        ELSE a.value
+                    END
+                    || ')',
+                    '; '
+                )
+                FROM json_each(c.step_action_taken) AS a
+            )
+            ELSE NULL
+        END,
+        (
+            SELECT group_concat(
+                tt.name
+                || '('
+                || CASE
+                    WHEN json_valid(tt.payload) AND json_extract(tt.payload, '$.args') IS NOT NULL
+                        THEN substr(json_extract(tt.payload, '$.args'), 1, 140)
+                    ELSE ''
+                END
+                || ')',
+                '; '
+            )
+            FROM traces tt
+            WHERE tt.session_id = c.session_id
+              AND tt.type = 'tool'
+              AND tt.timestamp >= c.timestamp
+              AND (c.next_sibling_ts IS NULL OR tt.timestamp < c.next_sibling_ts)
+              AND (
+                  (c.parent_trace_id IS NOT NULL AND tt.parent_trace_id = c.parent_trace_id)
+                  OR (c.agent_name = 'Planner' AND tt.step_id IS NULL)
+              )
+        ),
+        CASE
+            WHEN c.payload_is_json
+                 AND json_type(c.payload, '$.response[0].content') = 'text'
+                 AND length(trim(json_extract(c.payload, '$.response[0].content'))) > 0
+            THEN '[text] ' || substr(trim(json_extract(c.payload, '$.response[0].content')), 1, 160)
+            WHEN c.payload_is_json
+                 AND json_type(c.payload, '$.response[0].content') = 'array'
+            THEN (
+                SELECT '[text] ' || substr(trim(group_concat(
+                    CASE
+                        WHEN rb.type = 'text' THEN rb.value
+                        WHEN rb.type = 'object'
+                             AND json_extract(rb.value, '$.type') = 'text'
+                             AND json_extract(rb.value, '$.text') IS NOT NULL
+                            THEN json_extract(rb.value, '$.text')
+                        ELSE NULL
+                    END,
+                    ' '
+                )), 1, 160)
+                FROM json_each(c.payload, '$.response[0].content') AS rb
+            )
+            WHEN c.payload_is_json
+                 AND json_type(c.payload, '$.response') = 'text'
+                 AND length(trim(json_extract(c.payload, '$.response'))) > 0
+            THEN '[text] ' || substr(trim(json_extract(c.payload, '$.response')), 1, 160)
+            ELSE 'NONE'
+        END
+    ) AS action_command
+FROM classified c
+ORDER BY c.session_start_time DESC, c.session_id ASC, c.turn_number ASC
+"""
+
 
 class StorageManager:
     """Manages persistence for Data Engine using SQLite and File System."""
@@ -269,8 +674,26 @@ class StorageManager:
                 conn.execute("ALTER TABLE background_tasks ADD COLUMN logs TEXT")
             except sqlite3.OperationalError:
                 pass
+            self._ensure_audit_views(conn)
             conn.commit()
         logger.info(f"Database initialized at {self.db_path}")
+
+    def _ensure_audit_views(self, conn: sqlite3.Connection) -> None:
+        """Create or refresh read-only SQLite audit views without mutating base tables."""
+        conn.execute("DROP VIEW IF EXISTS task_execution_audit")
+        conn.execute(TASK_EXECUTION_AUDIT_VIEW_SQL)
+
+    def get_task_execution_audit(self, session_id: UUID | str | None = None) -> list[dict[str, Any]]:
+        """Query the unified ``task_execution_audit`` view across Flash and Multi-Agent runs."""
+        with self._get_connection() as conn:
+            if session_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM task_execution_audit WHERE session_id = ? ORDER BY turn_number",
+                    (str(session_id),),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM task_execution_audit").fetchall()
+            return [dict(row) for row in rows]
 
     def create_session(self, session: SessionMetadata, session_dir: Path | None = None):
         """Insert a new session record."""

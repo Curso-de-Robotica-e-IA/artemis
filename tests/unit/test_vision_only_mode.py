@@ -611,3 +611,83 @@ def test_execution_incident_and_tool_result_omit_xml_bounds_in_vision_only_mode(
     assert "XMLLeak" not in joined
     assert "--- UI Element List ---" not in joined
     assert VISION_ONLY_NOTICE in joined
+
+
+def test_is_vision_coord_grid_enabled_follows_vision_only_mode_and_overrides(
+    monkeypatch, tmp_path
+):
+    """Verify VISION_COORD_GRID defaults to VISION_ONLY_MODE and supports explicit overrides."""
+    from artemis.config.settings import Settings, is_vision_coord_grid_enabled
+
+    for key in (ENV_VISION_ONLY_MODE, "VISION_COORD_GRID"):
+        monkeypatch.delenv(key, raising=False)
+    with monkeypatch.context() as m:
+        m.chdir(tmp_path)
+        fresh = Settings()
+    assert fresh.VISION_COORD_GRID is None
+
+    monkeypatch.setattr(settings, "VISION_ONLY_MODE", False)
+    monkeypatch.setattr(settings, "VISION_COORD_GRID", None)
+    assert is_vision_coord_grid_enabled() is False
+
+    monkeypatch.setenv(ENV_VISION_ONLY_MODE, "true")
+    assert is_vision_coord_grid_enabled() is True
+
+    monkeypatch.setenv(ENV_VISION_ONLY_MODE, "false")
+    monkeypatch.setenv("VISION_COORD_GRID", "true")
+    assert is_vision_coord_grid_enabled() is True
+
+    monkeypatch.setenv(ENV_VISION_ONLY_MODE, "true")
+    monkeypatch.setenv("VISION_COORD_GRID", "false")
+    assert is_vision_coord_grid_enabled() is False
+
+    monkeypatch.setenv("VISION_COORD_GRID", "")
+    assert is_vision_coord_grid_enabled() is True
+
+
+def test_flash_runner_build_tail_draws_coord_grid_without_mutating_raw_bytes(monkeypatch):
+    """Verify FlashRunner._build_tail applies coordinate grid only to LLM image copy."""
+    import base64
+    import io
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (400, 800), color=(30, 30, 30)).save(buf, format="JPEG")
+    raw_bytes = buf.getvalue()
+    raw_snapshot = bytes(raw_bytes)
+
+    ledger = MagicMock(spec=TranscriptLedger)
+    ledger.elapsed_label.return_value = "T+00:10"
+    runner = FlashRunner.__new__(FlashRunner)
+
+    def _decode_tail_image(msg) -> Image.Image:
+        img_block = next(b for b in msg.content if b.get("type") == "image_url")
+        url = img_block["image_url"]["url"]
+        b64 = url.split(",", 1)[1]
+        return Image.open(io.BytesIO(base64.b64decode(b64)))
+
+    monkeypatch.delenv(ENV_VISION_ONLY_MODE, raising=False)
+    monkeypatch.delenv("VISION_COORD_GRID", raising=False)
+    monkeypatch.setattr(settings, "VISION_ONLY_MODE", False)
+    monkeypatch.setattr(settings, "VISION_COORD_GRID", None)
+    with _decode_tail_image(runner._build_tail(ledger, 1, raw_bytes, "[1] Play")) as im_normal:
+        normal_px = im_normal.getpixel((200, 400))
+        assert isinstance(normal_px, tuple)
+        assert max(abs(c - 30) for c in normal_px) <= 5
+
+    monkeypatch.setenv(ENV_VISION_ONLY_MODE, "true")
+    with _decode_tail_image(runner._build_tail(ledger, 1, raw_bytes, "[1] Play")) as im_vision:
+        grid_px = im_vision.getpixel((200, 400))
+        off_px = im_vision.getpixel((50, 260))
+        assert isinstance(grid_px, tuple)
+        assert isinstance(off_px, tuple)
+        assert grid_px[2] > 80
+        assert max(abs(c - 30) for c in off_px) <= 5
+
+    monkeypatch.setenv("VISION_COORD_GRID", "false")
+    with _decode_tail_image(runner._build_tail(ledger, 1, raw_bytes, "[1] Play")) as im_disabled:
+        disabled_px = im_disabled.getpixel((200, 400))
+        assert isinstance(disabled_px, tuple)
+        assert max(abs(c - 30) for c in disabled_px) <= 5
+
+    assert raw_bytes == raw_snapshot
