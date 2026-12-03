@@ -24,7 +24,8 @@ import {
   DeviceInfo,
   ProbeResult,
   EmulatorLaunchState,
-  EmulatorLaunchStage
+  EmulatorLaunchStage,
+  GpuQueueStatus
 } from '../core/models/system.model';
 
 @Injectable({
@@ -39,6 +40,7 @@ export class SystemService {
   public isLoading = signal<boolean>(false);
   public isRestartingAdb = signal<boolean>(false);
   public adbServerStatus = signal<AdbServerStatus | null>(null);
+  public gpuQueueStatus = signal<GpuQueueStatus | null>(null);
   public isRemoteAdbServer = computed(
     () => this.adbServerStatus()?.endpoint.mode === 'remote'
   );
@@ -897,6 +899,19 @@ export class SystemService {
       api_key: apiKey,
       base_url: baseUrl
     });
+  }
+
+  /**
+   * Fetch anonymous status of the optional shared GPU execution queue.
+   */
+  public fetchGpuQueueStatus(): Observable<GpuQueueStatus> {
+    return this.http.get<GpuQueueStatus>('/api/system/gpu-queue').pipe(
+      tap({
+        next: (status) => {
+          this.gpuQueueStatus.set(status);
+        }
+      })
+    );
   }
 
   /**

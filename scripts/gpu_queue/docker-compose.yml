@@ -1,0 +1,36 @@
+services:
+  gpu-queue:
+    build: .
+    container_name: artemis-gpu-queue
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      # Tempo sem heartbeat para expirar um ticket órfão (crash/queda de rede)
+      GPU_QUEUE_TTL_SECONDS: "45"
+      # Quantas tarefas podem usar a GPU simultaneamente (1 para placa única)
+      GPU_QUEUE_MAX_CONCURRENCY: "1"
+      GPU_QUEUE_SWEEP_INTERVAL_SECONDS: "5"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=2)",
+        ]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  # Exemplo de variáveis recomendadas para o container do Ollama na mesma máquina:
+  # ollama:
+  #   image: ollama/ollama:latest
+  #   container_name: ollama
+  #   restart: unless-stopped
+  #   ports:
+  #     - "11434:11434"
+  #   environment:
+  #     OLLAMA_NUM_PARALLEL: "1"
+  #     OLLAMA_MAX_LOADED_MODELS: "1"
+  #     OLLAMA_KEEP_ALIVE: "30m"

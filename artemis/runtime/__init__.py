@@ -52,6 +52,15 @@ from artemis.runtime.device_lock import (
     DeviceExecutionLock,
 )
 from artemis.runtime.device_pool import DevicePool, DeviceStatus, device_pool
+from artemis.runtime.gpu_queue import (
+    GpuQueueLease,
+    GpuQueueStatus,
+    GpuQueueUnavailableError,
+    ensure_gpu_queue_available,
+    fetch_gpu_queue_status,
+    format_queue_wait_message,
+    get_gpu_queue_url,
+)
 from artemis.runtime.process_probe import pid_is_alive
 from artemis.runtime.server_lifecycle import (
     clear_server_info,
@@ -75,6 +84,9 @@ __all__ = [
     "DeviceExecutionLock",
     "DevicePool",
     "DeviceStatus",
+    "GpuQueueLease",
+    "GpuQueueStatus",
+    "GpuQueueUnavailableError",
     "InvalidAdbEndpoint",
     "ProcessSupervisor",
     "clear_cancel_request",
@@ -83,9 +95,13 @@ __all__ = [
     "device_pool",
     "ensure_daemon_running",
     "ensure_device_awake",
+    "ensure_gpu_queue_available",
+    "fetch_gpu_queue_status",
     "find_server_pids",
+    "format_queue_wait_message",
     "get_daemon_session",
     "get_daemon_status",
+    "get_gpu_queue_url",
     "get_server_status",
     "is_artemis_daemon",
     "is_cancel_requested",

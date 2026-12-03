@@ -67,7 +67,7 @@ from artemis.controllers.controller_factory import get_controller
 from artemis.data_engine.trace import DataEngineCallbackHandler
 from artemis.graph.graph import get_graph
 from artemis.graph.state import State
-from artemis.runtime import DeviceExecutionLock
+from artemis.runtime import DeviceExecutionLock, GpuQueueLease
 from artemis.sdk.run_outcome import attach_test_summary, resolve_trace_suffix
 from artemis.sdk.types.agent import AgentConfig
 from artemis.utils.startup_progress import publish_startup_progress
@@ -546,6 +546,7 @@ class AgentBase:
                     ingress=os.getenv("ARTEMIS_TASK_INGRESS") or "agent",
                 )
             )
+            gpu_lease = GpuQueueLease(session_id=str(sess_id) if sess_id else None)
             try:
                 if device_lock is not None and os.environ.get("ARTEMIS_CLOUD_MODE") != "1":
                     queue_cancel_event = threading.Event()
@@ -568,6 +569,8 @@ class AgentBase:
                                 exc_info=True,
                             )
                         raise
+                if gpu_lease.enabled:
+                    await gpu_lease.acquire()
                 # All device mutation and UI initialization happens only after
                 # this task reaches the head of the one global FIFO queue.
                 # Session creation must be inside the same boundary as well:
@@ -807,6 +810,7 @@ class AgentBase:
 
                 raise
             finally:
+                await gpu_lease.release()
                 try:
                     # Background ADB processes (logcat, screenrecord, ...) started
                     # by the Operator must not outlive the automation task.

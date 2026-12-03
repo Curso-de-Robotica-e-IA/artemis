@@ -116,6 +116,24 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Shared GPU Execution Queue (optional remote FIFO lease service)
+    ARTEMIS_GPU_QUEUE_URL: str | None = Field(
+        default=None,
+        description="Base URL of the optional shared GPU execution-lease queue service.",
+    )
+    ARTEMIS_GPU_QUEUE_POLL_INTERVAL_S: float = Field(
+        default=2.0,
+        description="Polling interval in seconds while waiting for a GPU queue slot.",
+    )
+    ARTEMIS_GPU_QUEUE_HEARTBEAT_INTERVAL_S: float = Field(
+        default=10.0,
+        description="Heartbeat interval in seconds while holding an active GPU queue slot.",
+    )
+    ARTEMIS_GPU_QUEUE_REQUEST_TIMEOUT_S: float = Field(
+        default=5.0,
+        description="HTTP timeout in seconds for GPU queue service requests.",
+    )
+
     # Android ADB Connectivity
     ADB_HOST: str | None = Field(default=DEFAULT_ADB_HOST)
     ADB_PORT: int | None = Field(default=DEFAULT_ADB_PORT)

@@ -19,7 +19,12 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from artemis.core.diagnostics import readiness_engine
-from artemis.runtime import DeviceExecutionLock, device_pool
+from artemis.runtime import (
+    DeviceExecutionLock,
+    GpuQueueUnavailableError,
+    device_pool,
+    ensure_gpu_queue_available,
+)
 
 try:
     from admin_console.core.state import state
@@ -147,6 +152,11 @@ async def run_task(request: RunRequest):
                 "enqueued_count": 0,
                 "total_queued": len(state.queue_tasks),
             }
+
+    try:
+        await ensure_gpu_queue_available()
+    except GpuQueueUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     requested_serials = _resolve_requested_serials(request)
 

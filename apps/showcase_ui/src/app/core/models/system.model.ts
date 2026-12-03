@@ -116,3 +116,15 @@ export interface EmulatorLaunchState {
   logs: string[];
   can_retry: boolean;
 }
+
+export interface GpuQueueStatus {
+  configured: boolean;
+  available: boolean;
+  url: string | null;
+  busy: boolean;
+  active_count: number;
+  waiting_count: number;
+  queue_size: number;
+  max_concurrency: number;
+  error: string | null;
+}

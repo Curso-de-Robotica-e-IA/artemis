@@ -74,6 +74,12 @@ const STARTUP_WORK_STAGES: StartupWorkStage[] = [
     completedMessage: 'Android device connected'
   },
   {
+    started: 'gpu_queue',
+    completed: 'gpu_queue_ready',
+    completedMessage: 'GPU execution slot acquired',
+    liveDetailStages: ['gpu_queue_waiting']
+  },
+  {
     started: 'uiautomator',
     completed: 'uiautomator_ready',
     completedMessage: 'UI hierarchy service is ready',

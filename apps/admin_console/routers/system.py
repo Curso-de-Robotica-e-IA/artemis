@@ -28,6 +28,7 @@ from artemis.core.diagnostics.adb_server_connection import (
     adb_server_connection,
 )
 from artemis.core.diagnostics.schema import SystemReadinessReport
+from artemis.runtime import GpuQueueStatus, fetch_gpu_queue_status
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 
@@ -102,6 +103,12 @@ class SelectDeviceRequest(BaseModel):
 async def get_system_readiness(force: bool = False) -> SystemReadinessReport:
     """Execute all diagnostic probes and return a comprehensive system readiness report."""
     return await readiness_engine.run_all(force_refresh=force)
+
+
+@router.get("/gpu-queue", response_model=GpuQueueStatus)
+async def get_gpu_queue_status() -> GpuQueueStatus:
+    """Return anonymous status of the optional shared GPU execution queue."""
+    return await fetch_gpu_queue_status()
 
 
 @router.post("/devices/select")

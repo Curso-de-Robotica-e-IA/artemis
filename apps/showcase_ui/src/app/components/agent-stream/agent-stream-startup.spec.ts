@@ -105,4 +105,29 @@ describe('startup Work block', () => {
     expect(item.elapsed).toBe('3.0s');
     expect(item.isActive).toBeFalse();
   });
+
+  it('shows live GPU queue position while waiting and completes when slot is acquired', () => {
+    const waitingEvents: StartupProgressEvent[] = [
+      { stage: 'device_check', message: 'Checking the Android device', timestamp: 10 },
+      { stage: 'device_ready', message: 'Android device connected', timestamp: 12 },
+      { stage: 'gpu_queue', message: 'Requesting GPU execution slot', timestamp: 12.1 },
+      { stage: 'gpu_queue_waiting', message: 'Waiting for GPU — 2 tasks ahead', timestamp: 14.1 }
+    ];
+
+    const waitingItems = buildStartupWorkItems(waitingEvents, 20.1, false, true);
+    expect(waitingItems.map((item) => item.stage)).toEqual(['device_ready', 'gpu_queue']);
+    expect(waitingItems[1].isActive).toBeTrue();
+    expect(waitingItems[1].message).toBe('Waiting for GPU — 2 tasks ahead');
+    expect(waitingItems[1].elapsed).toBe('8.0s');
+
+    const readyEvents: StartupProgressEvent[] = [
+      ...waitingEvents,
+      { stage: 'gpu_queue_ready', message: 'GPU execution slot acquired', timestamp: 25.1 }
+    ];
+    const readyItems = buildStartupWorkItems(readyEvents, 26, false, true);
+    expect(readyItems[1].stage).toBe('gpu_queue_ready');
+    expect(readyItems[1].isActive).toBeFalse();
+    expect(readyItems[1].message).toBe('GPU execution slot acquired');
+    expect(readyItems[1].elapsed).toBe('13s');
+  });
 });
