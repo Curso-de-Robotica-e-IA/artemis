@@ -75,7 +75,9 @@ AGENT_TOOL_NAMES: frozenset[str] = (
 )
 
 #: Actions whose ``target`` is a single point: an element index or an [x, y] pair.
-_POINT_TARGET_ACTIONS: frozenset[str] = frozenset({"click", "long_press", "input_text"})
+_POINT_TARGET_ACTIONS: frozenset[str] = frozenset(
+    {"click", "long_press", "input_text", "drop_after_hold"}
+)
 
 
 class _ArgError(ValueError):
@@ -185,6 +187,20 @@ class McpActionExecutor:
                     # coordinates of an index target (the model named an index,
                     # not a point).
                     target_coordinates = wire_args.get("target")
+                elif raw_name in ("drag_and_drop", "drag", "drag_and_hold"):
+                    s_pt, e_pt = wire_args.get("start"), wire_args.get("end")
+                    if (
+                        isinstance(s_pt, list)
+                        and len(s_pt) == 2
+                        and isinstance(e_pt, list)
+                        and len(e_pt) == 2
+                    ):
+                        target_coordinates = [
+                            int(s_pt[0]),
+                            int(s_pt[1]),
+                            int(e_pt[0]),
+                            int(e_pt[1]),
+                        ]
                 extension = raw_name not in (REQUIRED_ACTIONS | OPTIONAL_ACTIONS)
 
                 if extension:
@@ -320,11 +336,22 @@ class McpActionExecutor:
                 state,
                 index_elements=index_elements,
             )
+            raw_dur = args.get("duration_ms")
+            if raw_dur is None:
+                raw_dur = args.get("duration")
+            try:
+                duration_ms = int(1000 if raw_dur is None else raw_dur)
+            except (ValueError, TypeError) as exc:
+                raise _ArgError(f"Error during long press: Invalid duration_ms: {exc}") from exc
+            if duration_ms < 1:
+                raise _ArgError(
+                    f"Error during long press: duration_ms must be >= 1, got {duration_ms}."
+                )
             return (
                 "long_press",
                 {
                     "target": target,
-                    "duration_ms": args.get("duration_ms", args.get("duration", 1000)),
+                    "duration_ms": duration_ms,
                 },
                 None,
                 recorded,
@@ -364,6 +391,19 @@ class McpActionExecutor:
 
         if raw_name == "swipe":
             return self._translate_swipe(args, state, index_elements=index_elements)
+
+        if raw_name in ("drag_and_drop", "drag"):
+            return self._translate_drag(
+                args, state, action_name="drag_and_drop", index_elements=index_elements
+            )
+
+        if raw_name == "drag_and_hold":
+            return self._translate_drag(
+                args, state, action_name="drag_and_hold", index_elements=index_elements
+            )
+
+        if raw_name in ("drop_after_hold", "drop"):
+            return self._translate_drop(args, state, index_elements=index_elements)
 
         if raw_name == "press_key":
             return "press_key", {"key": args.get("key", "BACK")}, None, {}
@@ -631,6 +671,115 @@ class McpActionExecutor:
             )
 
         raise _ArgError(f"Error during swipe: Invalid direction: {args}")
+
+    def _resolve_endpoint(
+        self,
+        raw: Any,
+        label: str,
+        state: Any,
+        *,
+        index_elements: list[dict[str, Any]] | None = None,
+    ) -> list[int]:
+        """Resolves a destination point (element index or normalized [x, y]) without
+        requiring a separate description."""
+        target = normalize_coordinate_target(raw)
+        if isinstance(target, bool):
+            target = None
+        if isinstance(target, (int, float)):
+            coords, _ = self._resolve_index(
+                int(target), label, state, index_elements=index_elements
+            )
+            return coords
+        if isinstance(target, (list, tuple)) and len(target) == 2:
+            return [int(target[0]), int(target[1])]
+        raise _ArgError(
+            f"Error during {label}: Invalid end target format: {raw!r}. Use an element"
+            " index from the Visible UI Elements list (e.g. 7) or normalized [x, y]"
+            " coordinates."
+        )
+
+    def _translate_drag(
+        self,
+        args: dict[str, Any],
+        state: Any,
+        *,
+        action_name: str = "drag_and_drop",
+        index_elements: list[dict[str, Any]] | None = None,
+    ) -> tuple[str, dict[str, Any], Any, dict[str, Any]]:
+        label = "drag and hold" if action_name == "drag_and_hold" else "drag and drop"
+        start_norm, recorded = self._resolve_target(
+            args.get("start"),
+            label,
+            args,
+            state,
+            index_elements=index_elements,
+        )
+        end_norm = self._resolve_endpoint(
+            args.get("end"),
+            label,
+            state,
+            index_elements=index_elements,
+        )
+        raw_hold = args.get("hold_ms", args.get("hold_duration", 1000))
+        raw_dur = args.get("duration_ms", args.get("duration", 400))
+        try:
+            hold_ms = int(1000 if raw_hold is None else raw_hold)
+            duration_ms = int(400 if raw_dur is None else raw_dur)
+        except (ValueError, TypeError) as exc:
+            raise _ArgError(
+                f"Error during {label}: Invalid hold_ms or duration_ms: {exc}"
+            ) from exc
+        if hold_ms < 0:
+            raise _ArgError(f"Error during {label}: hold_ms must be >= 0, got {hold_ms}.")
+        if duration_ms < 1:
+            raise _ArgError(f"Error during {label}: duration_ms must be >= 1, got {duration_ms}.")
+        return (
+            action_name,
+            {
+                "start": start_norm,
+                "end": end_norm,
+                "hold_ms": hold_ms,
+                "duration_ms": duration_ms,
+            },
+            None,
+            recorded,
+        )
+
+    def _translate_drop(
+        self,
+        args: dict[str, Any],
+        state: Any,
+        *,
+        index_elements: list[dict[str, Any]] | None = None,
+    ) -> tuple[str, dict[str, Any], Any, dict[str, Any]]:
+        raw_target = args.get("target")
+        if raw_target is None:
+            raw_target = args.get("coordinates")
+        target: list[int] | None = None
+        recorded: dict[str, Any] = {}
+        if raw_target is not None:
+            target, recorded = self._resolve_target(
+                raw_target,
+                "drop after hold",
+                args,
+                state,
+                index_elements=index_elements,
+            )
+        raw_dur = args.get("duration_ms", args.get("duration", 400))
+        try:
+            duration_ms = int(400 if raw_dur is None else raw_dur)
+        except (ValueError, TypeError) as exc:
+            raise _ArgError(f"Error during drop after hold: Invalid duration_ms: {exc}") from exc
+        if duration_ms < 1:
+            raise _ArgError(
+                f"Error during drop after hold: duration_ms must be >= 1, got {duration_ms}."
+            )
+        return (
+            "drop_after_hold",
+            {"target": target, "duration_ms": duration_ms},
+            None,
+            recorded,
+        )
 
     # --- Non-device tools (stay agent-side) ------------------------------------------
 

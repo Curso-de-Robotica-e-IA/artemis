@@ -18,9 +18,10 @@ import asyncio
 import json
 import os
 import re
+import time
 from typing import Any
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -41,6 +42,9 @@ logger = get_logger(__name__)
 __all__ = [
     "DeviceConfigRequest",
     "DeviceConfigResponse",
+    "DragHoldRequest",
+    "DragRequest",
+    "DropRequest",
     "EraseCharRequest",
     "FocusAndClearRequest",
     "InputTextRequest",
@@ -57,6 +61,22 @@ __all__ = [
 ]
 
 _WM_SIZE_PATTERN = re.compile(r"(\d+)x(\d+)")
+_CUR_DISPLAY_SIZE_PATTERN = re.compile(r"\bcur=(\d+)x(\d+)")
+_LANDSCAPE_ROTATION_PATTERN = re.compile(
+    r"(?:\bmRotation=(?:1|3|ROTATION_90|ROTATION_270)\b"
+    r"|\bmCurrentRotation=(?:1|3|ROTATION_90|ROTATION_270)\b"
+    r"|\bmDisplayRotation=(?:1|3|ROTATION_90|ROTATION_270)\b"
+    r"|\bSurfaceOrientation:\s*[13]\b"
+    r"|\borientation=(?:1|3)\b)"
+)
+_PORTRAIT_ROTATION_PATTERN = re.compile(
+    r"(?:\bmRotation=(?:0|2|ROTATION_0|ROTATION_180)\b"
+    r"|\bmCurrentRotation=(?:0|2|ROTATION_0|ROTATION_180)\b"
+    r"|\bmDisplayRotation=(?:0|2|ROTATION_0|ROTATION_180)\b"
+    r"|\bSurfaceOrientation:\s*[02]\b"
+    r"|\borientation=(?:0|2)\b)"
+)
+_ORIENTATION_REFRESH_TTL_S = 1.0
 
 
 class DeviceConfigRequest(BaseModel):
@@ -117,6 +137,42 @@ class SwipeRequest(BaseModel):
     duration_ms: int = Field(default=400, ge=1)
 
 
+class DragRequest(BaseModel):
+    """Request payload for ``POST /drag``."""
+
+    start_nx: int = Field(..., ge=0, le=1000)
+    start_ny: int = Field(..., ge=0, le=1000)
+    end_nx: int = Field(..., ge=0, le=1000)
+    end_ny: int = Field(..., ge=0, le=1000)
+    hold_ms: int = Field(default=1000, ge=0)
+    duration_ms: int = Field(default=400, ge=1)
+
+
+class DragHoldRequest(BaseModel):
+    """Request payload for ``POST /drag-hold`` (press, hold, and drag without releasing)."""
+
+    start_nx: int = Field(..., ge=0, le=1000)
+    start_ny: int = Field(..., ge=0, le=1000)
+    end_nx: int = Field(..., ge=0, le=1000)
+    end_ny: int = Field(..., ge=0, le=1000)
+    hold_ms: int = Field(default=1000, ge=0)
+    duration_ms: int = Field(default=400, ge=1)
+
+
+class DropRequest(BaseModel):
+    """Request payload for ``POST /drop`` (move an active held touch and release)."""
+
+    end_nx: int | None = Field(default=None, ge=0, le=1000)
+    end_ny: int | None = Field(default=None, ge=0, le=1000)
+    duration_ms: int = Field(default=400, ge=1)
+
+    @model_validator(mode="after")
+    def _validate_end_pair(self) -> "DropRequest":
+        if (self.end_nx is None) != (self.end_ny is None):
+            raise ValueError("end_nx and end_ny must either both be provided or both be omitted.")
+        return self
+
+
 class InputTextRequest(BaseModel):
     """Request payload for ``POST /input-text``."""
 
@@ -150,8 +206,47 @@ class TouchActionResponse(BaseModel):
     error: str | None = None
 
 
+async def _query_adb_display_orientation_size(
+    adb_bin: str,
+    device_id: str,
+    base_width: int,
+    base_height: int,
+) -> tuple[int, int]:
+    """Resolves the active orientation-aware screen size via ``dumpsys window displays``."""
+    cmd = [adb_bin]
+    if device_id and device_id != "default":
+        cmd.extend(["-s", device_id])
+    cmd.extend(["shell", "dumpsys", "window", "displays"])
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, _stderr = await asyncio.wait_for(proc.communicate(), timeout=3.0)
+        if proc.returncode != 0:
+            return base_width, base_height
+        text = stdout.decode("utf-8", errors="replace")
+    except (OSError, TimeoutError, ValueError):
+        return base_width, base_height
+
+    cur_match = _CUR_DISPLAY_SIZE_PATTERN.search(text)
+    if cur_match:
+        cur_w, cur_h = int(cur_match.group(1)), int(cur_match.group(2))
+        if cur_w > 0 and cur_h > 0:
+            return cur_w, cur_h
+
+    if _LANDSCAPE_ROTATION_PATTERN.search(text):
+        return max(base_width, base_height), min(base_width, base_height)
+    if _PORTRAIT_ROTATION_PATTERN.search(text):
+        return min(base_width, base_height), max(base_width, base_height)
+
+    return base_width, base_height
+
+
 async def _query_adb_screen_size(device_id: str) -> tuple[int, int]:
-    """Queries ADB for the active screen resolution (Override or Physical size)."""
+    """Queries ADB for the active orientation-aware screen resolution."""
     adb_bin = find_adb() or "adb"
     cmd = [adb_bin]
     if device_id and device_id != "default":
@@ -175,7 +270,13 @@ async def _query_adb_screen_size(device_id: str) -> tuple[int, int]:
         raise RuntimeError(f"Could not parse 'wm size' output for '{device_id}': {output}")
 
     width_str, height_str = matches[-1]
-    return int(width_str), int(height_str)
+    base_width, base_height = int(width_str), int(height_str)
+    return await _query_adb_display_orientation_size(
+        adb_bin,
+        device_id,
+        base_width,
+        base_height,
+    )
 
 
 def _build_context(
@@ -243,14 +344,36 @@ def create_touch_api_app(
     """Creates an ASGI application serving the touch and input routes."""
     state_holder: dict[str, Any] = {
         "actuator": actuator,
+        "custom_actuator": actuator is not None,
         "controller": controller,
         "ctx": ctx,
+        "last_size_check": 0.0,
     }
 
+    def _sync_actuator_dimensions(
+        act: AdbActuator,
+        runtime_ctx: ArtemisContext,
+        width: int,
+        height: int,
+    ) -> None:
+        if runtime_ctx.device is not None:
+            runtime_ctx.device.device_width = width
+            runtime_ctx.device.device_height = height
+        act.ctx = runtime_ctx
+        ctrl = getattr(act, "controller", None)
+        if ctrl is not None:
+            ctrl.ctx = runtime_ctx
+            drv = getattr(ctrl, "_driver", None)
+            if drv is not None:
+                if hasattr(drv, "_width"):
+                    drv._width = width
+                if hasattr(drv, "_height"):
+                    drv._height = height
+
     async def _get_actuator() -> AdbActuator:
-        act = state_holder["actuator"]
+        act: AdbActuator | None = state_holder["actuator"]
         if act is None:
-            runtime_ctx = state_holder["ctx"]
+            runtime_ctx: ArtemisContext | None = state_holder["ctx"]
             if runtime_ctx is None:
                 default_serial = (
                     os.environ.get("ADB_DEVICE_SERIAL")
@@ -264,9 +387,30 @@ def create_touch_api_app(
                     w, h = 1080, 2400
                 runtime_ctx = _build_context(device_id=str(default_serial), width=w, height=h)
                 state_holder["ctx"] = runtime_ctx
+                state_holder["last_size_check"] = time.monotonic()
 
             act = _create_default_actuator(runtime_ctx, controller=state_holder["controller"])
             state_holder["actuator"] = act
+            return act
+
+        # Dynamically refresh screen dimensions when device orientation changes mid-session
+        if not state_holder["custom_actuator"]:
+            now = time.monotonic()
+            if now - float(state_holder["last_size_check"]) >= _ORIENTATION_REFRESH_TTL_S:
+                runtime_ctx = state_holder["ctx"] or getattr(act, "ctx", None)
+                device_id = (
+                    runtime_ctx.device.device_id
+                    if runtime_ctx and runtime_ctx.device and runtime_ctx.device.device_id
+                    else "default"
+                )
+                try:
+                    w, h = await _query_adb_screen_size(str(device_id))
+                    if runtime_ctx is not None:
+                        _sync_actuator_dimensions(act, runtime_ctx, w, h)
+                except (RuntimeError, OSError, ValueError):
+                    pass
+                state_holder["last_size_check"] = now
+
         return act
 
     async def health_endpoint(_request: Request) -> JSONResponse:
@@ -308,12 +452,11 @@ def create_touch_api_app(
 
         new_ctx = _build_context(device_id=req.device_id, width=width, height=height)
         state_holder["ctx"] = new_ctx
+        state_holder["last_size_check"] = time.monotonic()
 
         act: AdbActuator | None = state_holder["actuator"]
-        if act is not None:
-            act.ctx = new_ctx
-            if hasattr(act, "controller") and act.controller is not None:
-                act.controller.ctx = new_ctx
+        if state_holder["custom_actuator"] and act is not None:
+            _sync_actuator_dimensions(act, new_ctx, width, height)
         else:
             act = _create_default_actuator(new_ctx, controller=state_holder["controller"])
             state_holder["actuator"] = act
@@ -408,6 +551,70 @@ def create_touch_api_app(
                 end=(req.end_nx, req.end_ny),
                 duration_ms=req.duration_ms,
             )
+            time.sleep(1)
+            return _action_result_to_response(res)
+        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+            return JSONResponse(
+                TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
+                status_code=500,
+            )
+
+    async def drag_endpoint(request: Request) -> JSONResponse:
+        try:
+            payload = await request.json()
+            req = DragRequest.model_validate(payload)
+        except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+            return _validation_error_response(exc)
+        try:
+            act = await _get_actuator()
+            res = await act.drag_and_drop(
+                start=(req.start_nx, req.start_ny),
+                end=(req.end_nx, req.end_ny),
+                hold_ms=req.hold_ms,
+                duration_ms=req.duration_ms,
+            )
+            return _action_result_to_response(res)
+        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+            return JSONResponse(
+                TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
+                status_code=500,
+            )
+
+    async def drag_hold_endpoint(request: Request) -> JSONResponse:
+        try:
+            payload = await request.json()
+            req = DragHoldRequest.model_validate(payload)
+        except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+            return _validation_error_response(exc)
+        try:
+            act = await _get_actuator()
+            res = await act.drag_and_hold(
+                start=(req.start_nx, req.start_ny),
+                end=(req.end_nx, req.end_ny),
+                hold_ms=req.hold_ms,
+                duration_ms=req.duration_ms,
+            )
+            return _action_result_to_response(res)
+        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+            return JSONResponse(
+                TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
+                status_code=500,
+            )
+
+    async def drop_endpoint(request: Request) -> JSONResponse:
+        try:
+            payload = await request.json() if await request.body() else {}
+            req = DropRequest.model_validate(payload)
+        except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+            return _validation_error_response(exc)
+        try:
+            act = await _get_actuator()
+            target = (
+                (req.end_nx, req.end_ny)
+                if req.end_nx is not None and req.end_ny is not None
+                else None
+            )
+            res = await act.drop_after_hold(target=target, duration_ms=req.duration_ms)
             return _action_result_to_response(res)
         except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
             return JSONResponse(
@@ -491,6 +698,9 @@ def create_touch_api_app(
         Route("/tap-sequence", tap_sequence_endpoint, methods=["POST"]),
         Route("/long-press", long_press_endpoint, methods=["POST"]),
         Route("/swipe", swipe_endpoint, methods=["POST"]),
+        Route("/drag", drag_endpoint, methods=["POST"]),
+        Route("/drag-hold", drag_hold_endpoint, methods=["POST"]),
+        Route("/drop", drop_endpoint, methods=["POST"]),
         Route("/input-text", input_text_endpoint, methods=["POST"]),
         Route("/focus-and-clear", focus_and_clear_endpoint, methods=["POST"]),
         Route("/erase-char", erase_char_endpoint, methods=["POST"]),

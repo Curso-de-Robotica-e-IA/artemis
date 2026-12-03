@@ -169,6 +169,7 @@ class FlashRunner:
             VisualStepSummarizer(
                 ctx,
                 model_name=self.step_summarizer_cfg.model,
+                provider=self.step_summarizer_cfg.provider,
                 retry_limit=self.memory_runtime_cfg.retry_limit,
                 max_concurrency=self.memory_runtime_cfg.max_concurrency,
                 flush_timeout_s=self.memory_runtime_cfg.flush_timeout_s,
@@ -219,7 +220,9 @@ class FlashRunner:
         # declared from the very same args schemas the LangChain tools bind
         # (same availability gates: a DataEngine session, recall config).
         tools.extend(history_tool_declarations(self.ctx))
-        if self._video_tools_enabled() and not is_tool_denylisted(self.ctx, "video_analyzer", "flash"):
+        if self._video_tools_enabled() and not is_tool_denylisted(
+            self.ctx, "video_analyzer", "flash"
+        ):
             from artemis.tools.video_tool import VIDEO_ANALYZER_TOOL
 
             tools.append(VIDEO_ANALYZER_TOOL)
@@ -380,7 +383,7 @@ class FlashRunner:
             {"type": "text", "text": f"# CURRENT OBSERVATION [{ledger.elapsed_label()}]"}
         ]
         if img_bytes:
-            img_b64 = encode_image_for_llm(img_bytes)
+            img_b64 = encode_image_for_llm(img_bytes, caller="flash")
             blocks.append({"type": "text", "text": "--- Current Screenshot ---"})
             blocks.append(
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}
@@ -519,10 +522,21 @@ class FlashRunner:
         """Records the llm_call trace for this turn in the DataEngine."""
         if self.ctx.data_engine:
             current_step_id = getattr(self.ctx.data_engine, "current_step_id", None)
+            payload = {
+                "token_usage": step_token_usage,
+                "response": raw_text,
+                "node": "flashrunner",
+                "prompt_tokens": step_token_usage.get("prompt_tokens", 0),
+                "completion_tokens": step_token_usage.get("completion_tokens", 0),
+                "total_tokens": step_token_usage.get("total_tokens", 0),
+                "context_base_tokens": step_token_usage.get("prompt_tokens", 0),
+            }
+            if self._llm and hasattr(self._llm, "_endpoint_key"):
+                payload["source"] = self._llm._endpoint_key()
             self.ctx.data_engine.record_trace(
                 type="llm_call",
                 name="FlashRunner",
-                payload={"token_usage": step_token_usage, "response": raw_text},
+                payload=payload,
                 step_id=current_step_id,
                 status="success",
             )
@@ -635,7 +649,7 @@ class FlashRunner:
             logger.warning(f"Failed to capture fallback screenshot in FlashRunner: {obs.message}")
             return post_img_bytes
         post_img_bytes = screenshot_bytes
-        if not exec_result.ui_elements_text:
+        if exec_result.ui_elements_text is None:
             exec_result.ui_elements_text = obs.elements_text
         if not exec_result.screenshot_path and obs.screenshot_path:
             exec_result.screenshot_path = obs.screenshot_path
@@ -661,10 +675,17 @@ class FlashRunner:
         norm_coords = None
         norm_start = None
         norm_end = None
-        if name in ("click", "tap", "long_press", "input_text") and (
+        if name in ("click", "tap", "long_press", "input_text", "drop_after_hold", "drop") and (
             isinstance(resolved, (list, tuple)) and len(resolved) == 2
         ):
             return [int(resolved[0]), int(resolved[1])], None, None
+        if name in ("drag_and_drop", "drag", "drag_and_hold"):
+            if isinstance(resolved, (list, tuple)) and len(resolved) == 4:
+                norm_coords = [int(v) for v in resolved]
+                return norm_coords, norm_coords[:2], norm_coords[2:]
+            kind, target_val, _ = parse_swipe_parameters(args)
+            if kind == "coords" and isinstance(target_val, list) and len(target_val) == 4:
+                return target_val, target_val[:2], target_val[2:]
         if name == "swipe":
             kind, target_val, _ = parse_swipe_parameters(args)
             if kind == "coords" and isinstance(target_val, list) and len(target_val) == 4:
@@ -684,7 +705,7 @@ class FlashRunner:
                 if norm_coords:
                     norm_start = norm_coords[:2]
                     norm_end = norm_coords[2:]
-        elif name in ("click", "tap", "long_press", "input_text"):
+        elif name in ("click", "tap", "long_press", "input_text", "drop_after_hold", "drop"):
             target = args.get("target") or args.get("coordinates")
             if isinstance(target, (list, tuple)) and len(target) == 2:
                 norm_coords = list(target)
@@ -694,7 +715,9 @@ class FlashRunner:
                     norm_coords = [int(float(nums[0])), int(float(nums[1]))]
         return norm_coords, norm_start, norm_end
 
-    def _build_action_record(self, name: str, args: dict, exec_result, state: State | None = None) -> dict:
+    def _build_action_record(
+        self, name: str, args: dict, exec_result, state: State | None = None
+    ) -> dict:
         """The action as the step record and the visual lens see it.
 
         Flash records the model's own 0–1000 coordinates verbatim (an index
@@ -787,7 +810,11 @@ class FlashRunner:
             recorded_step_id = self.ctx.data_engine.record_step(
                 pre_screenshot_bytes=pre_screenshot_bytes,
                 post_screenshot_bytes=post_img_bytes,
-                ui_tree=(exec_result.ui_elements_text or xml_list),
+                ui_tree=(
+                    exec_result.ui_elements_text
+                    if exec_result.ui_elements_text is not None
+                    else xml_list
+                ),
                 action_taken=action_dict,
                 operator_raw_thinking=raw_text,
                 operator_native_thinking=native_text or None,
@@ -851,7 +878,9 @@ class FlashRunner:
 
             # One record shape for the DataEngine step and the visual lens.
             action_dict = (
-                self._build_action_record(name, args, exec_result, state=state) if name in action_names else None
+                self._build_action_record(name, args, exec_result, state=state)
+                if name in action_names
+                else None
             )
 
             # Record telemetry / step in DataEngine
@@ -900,7 +929,7 @@ class FlashRunner:
 
             if post_img_bytes:
                 pre_screenshot_bytes = post_img_bytes
-            if exec_result.ui_elements_text:
+            if exec_result.ui_elements_text is not None:
                 xml_list = exec_result.ui_elements_text
 
             # Helper tools may return multimodal blocks (a step screenshot);

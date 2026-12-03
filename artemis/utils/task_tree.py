@@ -138,6 +138,58 @@ def format_action_clean(action_obj) -> str:
         dragged = _target_label(action_obj, fallback="")
         dragged_str = f" {dragged}" if dragged else ""
         return f"Swiped{dragged_str} from {start_coords} to {end_coords}{duration_str}"
+    elif act_type in ("drag_and_drop", "drag", "drag_and_hold"):
+        raw_args = action_obj.get("args") if isinstance(action_obj.get("args"), dict) else {}
+        hold_ms = action_obj.get("hold_ms")
+        if hold_ms is None:
+            hold_ms = raw_args.get("hold_ms")
+        duration = (
+            action_obj.get("duration_ms")
+            or action_obj.get("duration")
+            or raw_args.get("duration_ms")
+            or raw_args.get("duration")
+        )
+        hold_str = f" (held {hold_ms}ms)" if hold_ms is not None else ""
+        duration_str = f" over {duration}ms" if duration else ""
+
+        start_coords = action_obj.get("start_coordinates")
+        end_coords = action_obj.get("end_coordinates")
+        if (not start_coords or not end_coords) and "coordinates" in action_obj:
+            coords_list = action_obj.get("coordinates")
+            if isinstance(coords_list, list) and len(coords_list) == 4:
+                start_coords = coords_list[:2]
+                end_coords = coords_list[2:]
+        if not start_coords or not end_coords:
+            start_coords = action_obj.get("normalized_start_coordinates")
+            end_coords = action_obj.get("normalized_end_coordinates")
+        if not start_coords:
+            start_coords = action_obj.get("start") or raw_args.get("start")
+        if not end_coords:
+            end_coords = action_obj.get("end") or raw_args.get("end")
+        dragged = _target_label(action_obj, fallback="")
+        dragged_str = f" {dragged}" if dragged else ""
+        verb = "Dragged and held" if act_type == "drag_and_hold" else "Dragged"
+        return f"{verb}{dragged_str} from {start_coords} to {end_coords}{hold_str}{duration_str}"
+    elif act_type in ("drop_after_hold", "drop"):
+        raw_args = action_obj.get("args") if isinstance(action_obj.get("args"), dict) else {}
+        duration = (
+            action_obj.get("duration_ms")
+            or action_obj.get("duration")
+            or raw_args.get("duration_ms")
+            or raw_args.get("duration")
+        )
+        duration_str = f" over {duration}ms" if duration else ""
+        has_target = (
+            action_obj.get("coordinates") is not None
+            or action_obj.get("normalized_coordinates") is not None
+            or action_obj.get("target") is not None
+            or raw_args.get("target") is not None
+        )
+        if not has_target:
+            return f"Dropped in place{duration_str}"
+        label = _target_label(action_obj, fallback="")
+        label_str = f" onto {label}" if label else ""
+        return f"Dropped{label_str} at {coords}{duration_str}"
     elif act_type == "press_key":
         return f"Pressed key '{keycode}'"
     elif act_type == "launch_app":
@@ -231,6 +283,9 @@ _INTENT_PREFIXES: tuple[tuple[str, str], ...] = (
     ("Tapped ", "tap "),
     ("Inputted ", "type "),
     ("Swiped ", "swipe "),
+    ("Dragged and held ", "drag and hold "),
+    ("Dragged ", "drag "),
+    ("Dropped ", "drop "),
     ("Pressed key ", "press key "),
     ("Launched app ", "launch app "),
     ("Stopped app ", "stop app "),
@@ -410,6 +465,11 @@ def format_tool_call_clean(
         "click_sequence",
         "tap_sequence",
         "swipe",
+        "drag_and_drop",
+        "drag",
+        "drag_and_hold",
+        "drop_after_hold",
+        "drop",
         "input_text",
         "focus_and_input_text",
         "press_key",
@@ -465,6 +525,11 @@ def format_tool_call_clean(
             "time_in_ms": args.get("time_in_ms"),
             "duration": (args.get("duration") or args.get("duration_ms") or args.get("time_in_ms")),
             "duration_ms": args.get("duration_ms"),
+            "hold_ms": args.get("hold_ms"),
+            "start": args.get("start"),
+            "end": args.get("end"),
+            "start_coordinates": args.get("start_coordinates"),
+            "end_coordinates": args.get("end_coordinates"),
             "times": args.get("times") or args.get("click_times"),
             "click_times": args.get("click_times"),
             "direction": args.get("direction") or args.get("action_direction"),
@@ -520,6 +585,14 @@ def format_tool_call_clean(
                 "Error during click: ",
                 "Swipe failed: ",
                 "Error during swipe: ",
+                "Error during drag and drop: ",
+                "Error during drag: ",
+                "Error dragging: ",
+                "Error during drag and hold: ",
+                "Error during drop after hold: ",
+                "Error dropping after hold: ",
+                "Error during drop: ",
+                "Error dropping: ",
                 "Error executing key press: ",
                 "Error executing app launch: ",
                 "Error launching app: ",
@@ -819,6 +892,11 @@ def _render_step_detailed(
         ACTION_TOOLS = {
             "click",
             "swipe",
+            "drag_and_drop",
+            "drag",
+            "drag_and_hold",
+            "drop_after_hold",
+            "drop",
             "input_text",
             "press_key",
             "long_press",
