@@ -16,15 +16,17 @@
 
 import asyncio
 import base64
+from io import BytesIO
 import os
 from pathlib import Path
 import re
 from typing import Any, Literal
 
 from adbutils import AdbClient, AdbDevice
+from PIL import Image
 from artemis.clients.http_screenshot import HttpScreenshotError, fetch_http_screenshot
 from artemis.config.paths import get_temp_dir
-from artemis.config.settings import is_physical_camera_enabled, is_vision_only_mode, settings
+from artemis.config.settings import is_non_invasive_mode, is_physical_camera_enabled, settings
 from artemis.drivers.base import BaseDeviceDriver, KeyCode, ScreenData, SwipeDirection
 from artemis.toolchain import find_ffmpeg, find_scrcpy
 from artemis.utils.video import build_scrcpy_record_command
@@ -232,15 +234,10 @@ class AndroidAdbDriver(BaseDeviceDriver):
                     self._width, self._height = native_dims
                 self._native_dims_resolved = True
 
-        vision_only = is_vision_only_mode()
+        non_invasive = is_non_invasive_mode()
 
-        # Check if ui_adb_client has direct screen data support (hierarchy/package/activity only;
-        # screenshots must always flow through the HTTP Touch API).
-        if (
-            not vision_only
-            and self._ui_adb_client
-            and hasattr(self._ui_adb_client, "get_screen_data")
-        ):
+        # Check if ui_adb_client has direct screen data support (skipped in non-invasive/vision-only mode).
+        if not non_invasive and self._ui_adb_client and hasattr(self._ui_adb_client, "get_screen_data"):
             try:
                 raw_ui_data = self._ui_adb_client.get_screen_data()
                 if http_shot is None:
@@ -258,9 +255,9 @@ class AndroidAdbDriver(BaseDeviceDriver):
                         ui_elements = [raw_elements]
                     elif isinstance(raw_elements, list):
                         ui_elements = raw_elements
-                if hasattr(raw_ui_data, "package") and raw_ui_data.package:
+                if hasattr(raw_ui_data, "package") and isinstance(raw_ui_data.package, str) and raw_ui_data.package:
                     current_package = raw_ui_data.package
-                if hasattr(raw_ui_data, "activity") and raw_ui_data.activity:
+                if hasattr(raw_ui_data, "activity") and isinstance(raw_ui_data.activity, str) and raw_ui_data.activity:
                     act = raw_ui_data.activity
                     if not (act.startswith("android.widget.") or act.startswith("android.view.")):
                         current_activity = act
@@ -273,12 +270,29 @@ class AndroidAdbDriver(BaseDeviceDriver):
                     "Physical camera screenshot capture failed: HTTP Touch API GET /screenshot "
                     "returned no image while USE_PHYSICAL_CAMERA=true."
                 )
+            raw_backend = os.environ.get("ARTEMIS_ACTUATOR_BACKEND")
+            if raw_backend is None or not raw_backend.strip():
+                raw_backend = getattr(settings, "ARTEMIS_ACTUATOR_BACKEND", "adb")
+            backend = str(raw_backend).strip().strip("\"'").lower()
+            if backend != "http" and self._adb_client is not None:
+                try:
+                    pil_img = await asyncio.to_thread(self.device.screenshot)
+                    if isinstance(pil_img, Image.Image):
+                        buf = BytesIO()
+                        pil_img.save(buf, format="PNG")
+                        screenshot_bytes = buf.getvalue()
+                        self._width, self._height = pil_img.size
+                        screenshot_base64 = base64.b64encode(screenshot_bytes).decode("utf-8")
+                except (RuntimeError, OSError, ValueError, TypeError) as e:
+                    logger.warning(f"Device screenshot capture failed on {self._device_id}: {e}")
+
+        if not screenshot_base64 or not isinstance(screenshot_base64, str):
             # Fallback for headless testing environments when the Touch API is unavailable
             screenshot_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
             screenshot_bytes = base64.b64decode(screenshot_base64)
 
-        # 2. Capture UI Hierarchy via UIAutomator
-        if not vision_only and self._ui_adb_client and not ui_elements:
+        # 2. Capture UI Hierarchy via UIAutomator (skipped in non-invasive/vision-only mode)
+        if not non_invasive and self._ui_adb_client and not ui_elements:
             try:
                 if hasattr(self._ui_adb_client, "get_hierarchy"):
                     res = self._ui_adb_client.get_hierarchy()
@@ -319,12 +333,22 @@ class AndroidAdbDriver(BaseDeviceDriver):
             else base64.b64decode(clean_b64)
         )
 
-        if not current_activity or current_activity.startswith("android.widget.") or current_activity.startswith("android.view."):
+        if (
+            not non_invasive
+            and self._adb_client is not None
+            and (
+                not current_activity
+                or current_activity.startswith("android.widget.")
+                or current_activity.startswith("android.view.")
+            )
+        ):
             try:
                 if hasattr(self.device, "app_current"):
                     app_info = await asyncio.to_thread(self.device.app_current)
-                    if hasattr(app_info, "activity"):
+                    if hasattr(app_info, "activity") and isinstance(app_info.activity, str):
                         pkg = getattr(app_info, "package", current_package)
+                        if not isinstance(pkg, str):
+                            pkg = current_package
                         act = app_info.activity
                         if act and act.startswith(".") and pkg:
                             current_activity = f"{pkg}{act}"
@@ -333,11 +357,14 @@ class AndroidAdbDriver(BaseDeviceDriver):
                         current_package = pkg or current_package
                     elif isinstance(app_info, dict):
                         pkg = app_info.get("package", current_package)
+                        if not isinstance(pkg, str):
+                            pkg = current_package
                         act = app_info.get("activity")
-                        if act and act.startswith(".") and pkg:
-                            current_activity = f"{pkg}{act}"
-                        else:
-                            current_activity = act
+                        if isinstance(act, str):
+                            if act and act.startswith(".") and pkg:
+                                current_activity = f"{pkg}{act}"
+                            else:
+                                current_activity = act
                         current_package = pkg or current_package
             except Exception as e:
                 logger.debug(f"Device app_current fallback failed: {e}")
@@ -563,6 +590,11 @@ class AndroidAdbDriver(BaseDeviceDriver):
 
     async def start_video_recording(self, output_dir: Path | None = None) -> None:
         """Starts screen recording via scrcpy in background."""
+        from artemis.config.settings import is_non_invasive_mode
+
+        if is_non_invasive_mode():
+            logger.info("Skipping scrcpy video recording in non-invasive mode.")
+            return
         out_dir = output_dir or get_temp_dir("recordings")
         out_dir.mkdir(parents=True, exist_ok=True)
         self._recording_mkv_path = out_dir / "recording.mkv"

@@ -110,6 +110,8 @@ async def test_android_driver_preserves_elements_from_combined_screen_data(monke
     """The combined uiautomator2 response is the authoritative live snapshot."""
     monkeypatch.setenv("VISION_ONLY_MODE", "false")
     monkeypatch.setattr(settings, "VISION_ONLY_MODE", False)
+    monkeypatch.setenv("ARTEMIS_ACTUATOR_BACKEND", "adb")
+    monkeypatch.setattr(settings, "ARTEMIS_ACTUATOR_BACKEND", "adb")
     monkeypatch.setenv("USE_PHYSICAL_CAMERA", "false")
     monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", False)
     mock_adb_client = MagicMock()
@@ -159,6 +161,8 @@ async def test_android_driver_parses_xml_hierarchy_fallback(monkeypatch):
     """XML-only clients remain supported without discarding their hierarchy."""
     monkeypatch.setenv("VISION_ONLY_MODE", "false")
     monkeypatch.setattr(settings, "VISION_ONLY_MODE", False)
+    monkeypatch.setenv("ARTEMIS_ACTUATOR_BACKEND", "adb")
+    monkeypatch.setattr(settings, "ARTEMIS_ACTUATOR_BACKEND", "adb")
     monkeypatch.setenv("USE_PHYSICAL_CAMERA", "false")
     monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", False)
     mock_adb_client = MagicMock()

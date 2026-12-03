@@ -15,7 +15,6 @@
 """HTTP-backed Touch and Input Actuator for ARTEMIS."""
 
 from collections.abc import Sequence
-import inspect
 import json
 from typing import Any
 
@@ -23,19 +22,17 @@ import httpx
 
 from artemis.clients.http_screenshot import fetch_http_screenshot
 from artemis.config.settings import (
+    is_adb_launch_app_disabled,
     is_physical_camera_enabled,
     is_pure_visual_input_mode,
-    is_vision_only_mode,
     settings,
 )
 from artemis.context import ArtemisContext
 from artemis.controllers.device_controller import ScreenDataResponse
 from artemis.controllers.unified_controller import UnifiedMobileController
+from artemis.mcp.action_manifest import DEVICE_ACTIONS
 from artemis.mcp.action_types import ActionCode, ActionResult
-from artemis.mcp.actuators.adb import AdbActuator
-from third_party.mobile_use.utils.logger import get_logger
-
-logger = get_logger(__name__)
+from artemis.mcp.actuators.adb import AdbActuator, NON_INVASIVE_BASE_EXCLUDED_ACTIONS
 
 
 class HttpTouchActuator(AdbActuator):
@@ -84,6 +81,54 @@ class HttpTouchActuator(AdbActuator):
     def reset_synced_devices(cls) -> None:
         """Clears cached device synchronization state across URLs."""
         cls._synced_devices_by_url.clear()
+
+    def capabilities(self) -> frozenset[str]:
+        """Exposes physical touch/input actions supported by the HTTP Touch API.
+
+        Deep links (``open_link``), UI-tree text polling (``wait_for_text``), and
+        keyevent/UI-tree text clearing (``focus_and_clear_text``, ``erase_one_char``)
+        are excluded so the agent operates non-invasively. ``manage_app`` and
+        ``input_text`` are excluded by default and controlled independently by
+        ``DISABLE_ADB_LAUNCH_APP`` and ``RFNIT_PURE_VISUAL_INPUT``.
+        ``press_key`` remains supported through the HTTP Touch API ``/press-key`` route.
+        """
+        caps = set(DEVICE_ACTIONS - NON_INVASIVE_BASE_EXCLUDED_ACTIONS)
+        if is_adb_launch_app_disabled(default_non_invasive=True):
+            caps.discard("manage_app")
+        if is_pure_visual_input_mode(default_non_invasive=True):
+            caps.discard("input_text")
+        return frozenset(caps)
+
+    async def manage_app(self, action: str, app_name: str) -> ActionResult:
+        """Refuses direct ADB app launch/stop unless explicitly allowed via DISABLE_ADB_LAUNCH_APP=false."""
+        if is_adb_launch_app_disabled(default_non_invasive=True):
+            return ActionResult.failure(
+                "manage_app",
+                "manage_app is disabled on the HTTP Touch API backend. Locate and open the "
+                "application visually via home screen / app drawer swipes or the launcher search bar.",
+                code=ActionCode.UNSUPPORTED,
+            )
+        return await super().manage_app(action, app_name)
+
+    async def open_link(self, url: str) -> ActionResult:
+        """Refuses direct ADB deep-link opening on the non-invasive HTTP Touch API backend."""
+        return ActionResult.failure(
+            "open_link",
+            "Direct deep-link opening (open_link) is disabled on the HTTP Touch API backend. "
+            "Open the browser visually and navigate via touch gestures instead.",
+            code=ActionCode.UNSUPPORTED,
+        )
+
+    async def wait_for_text(
+        self, text: str, wait_state: str | None = None, timeout_ms: int | None = None
+    ) -> ActionResult:
+        """Refuses UI-tree text polling on the non-invasive HTTP Touch API backend."""
+        return ActionResult.failure(
+            "wait_for_text",
+            "UI-tree text polling (wait_for_text) is disabled on the HTTP Touch API backend. "
+            "Visually inspect the screen and use wait_for_delay instead.",
+            code=ActionCode.UNSUPPORTED,
+        )
 
     def _resolve_device_id(self) -> str:
         if self.ctx and self.ctx.device and self.ctx.device.device_id:
@@ -266,11 +311,13 @@ class HttpTouchActuator(AdbActuator):
         target: tuple[int, int] | None = None,
         clear_exist: bool = True,
     ) -> ActionResult:
-        if is_pure_visual_input_mode():
+        """Routes text injection to the Touch API when ``RFNIT_PURE_VISUAL_INPUT=false``."""
+        if is_pure_visual_input_mode(default_non_invasive=True):
             return ActionResult.failure(
                 "input_text",
-                "Direct ADB text injection is disabled in pure visual input mode. Tap the "
-                "search/input field and tap each letter key individually on the on-screen keyboard.",
+                "Direct text injection is disabled in non-invasive mode. Tap the input field "
+                "to open the on-screen virtual keyboard and tap each key individually using "
+                "click or click_sequence.",
                 code=ActionCode.UNSUPPORTED,
             )
         if err := await self._ensure_device_configured():
@@ -280,7 +327,11 @@ class HttpTouchActuator(AdbActuator):
             nx, ny = target
             coords = [int(nx), int(ny)]
             if clear_exist:
-                focus_res = await self.focus_and_clear_text(nx, ny)
+                focus_res = await self._post(
+                    "/focus-and-clear",
+                    {"nx": nx, "ny": ny},
+                    action="focus_and_clear_text",
+                )
             else:
                 focus_res = await self.click(nx, ny)
             if not focus_res.ok:
@@ -290,26 +341,28 @@ class HttpTouchActuator(AdbActuator):
             {"text": text},
             action="input_text",
         )
-        if res.ok and coords:
+        if res.ok and coords is not None:
             object.__setattr__(res, "normalized_coordinates", coords)
         return res
 
     async def focus_and_clear_text(self, nx: int, ny: int) -> ActionResult:
-        if err := await self._ensure_device_configured():
-            return err
-        res = await self._post(
-            "/focus-and-clear",
-            {"nx": nx, "ny": ny},
-            action="focus_and_clear_text",
+        """Refuses direct text clearing on the non-invasive HTTP Touch API backend."""
+        return ActionResult.failure(
+            "focus_and_clear_text",
+            "Direct focus and text clearing (focus_and_clear_text) is disabled in "
+            "non-invasive mode. Tap the input field and use the on-screen virtual "
+            "keyboard Backspace key instead.",
+            code=ActionCode.UNSUPPORTED,
         )
-        if res.ok:
-            object.__setattr__(res, "normalized_coordinates", [int(nx), int(ny)])
-        return res
 
     async def erase_one_char(self) -> ActionResult:
-        if err := await self._ensure_device_configured():
-            return err
-        return await self._post("/erase-char", {"times": 1}, action="erase_one_char")
+        """Refuses direct keyevent deletion on the non-invasive HTTP Touch API backend."""
+        return ActionResult.failure(
+            "erase_one_char",
+            "Direct keyevent deletion (erase_one_char) is disabled in non-invasive mode. "
+            "Tap the Backspace key on the on-screen virtual keyboard instead.",
+            code=ActionCode.UNSUPPORTED,
+        )
 
     async def press_key(self, key: str) -> ActionResult:
         if err := await self._ensure_device_configured():
@@ -354,24 +407,7 @@ class HttpTouchActuator(AdbActuator):
         return image_b64
 
     async def get_ui_elements(self) -> list[dict[str, Any]]:
-        """Returns UI elements without triggering local ADB screenshots."""
-        if bool(getattr(settings, "VISION_ONLY_MODE", False)) or is_vision_only_mode():
-            return []
-        ui_client = getattr(self.ctx, "ui_adb_client", None)
-        if ui_client is not None and hasattr(ui_client, "get_hierarchy"):
-            try:
-                res = ui_client.get_hierarchy()
-                hierarchy = await res if inspect.iscoroutine(res) else res
-                if isinstance(hierarchy, str):
-                    from third_party.mobile_use.clients.ui_automator_client import (
-                        parse_hierarchy_xml_to_elements,
-                    )
-
-                    return parse_hierarchy_xml_to_elements(hierarchy)
-                if isinstance(hierarchy, list):
-                    return hierarchy
-            except (RuntimeError, OSError, ValueError, TypeError) as exc:
-                logger.warning(f"Failed to fetch UI hierarchy via ui_adb_client: {exc}")
+        """Returns empty UI elements without touching Accessibility/UIAutomator2."""
         return []
 
     async def get_screen_data(self, skip_settling: bool = False) -> ScreenDataResponse:

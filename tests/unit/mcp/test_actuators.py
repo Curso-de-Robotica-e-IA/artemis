@@ -28,7 +28,11 @@ from artemis.platform import platform
 
 @pytest.fixture(autouse=True)
 def _isolate_camera_visual_flags(monkeypatch):
+    monkeypatch.setenv("VISION_ONLY_MODE", "false")
+    monkeypatch.setenv("ARTEMIS_ACTUATOR_BACKEND", "adb")
     monkeypatch.setenv("USE_PHYSICAL_CAMERA", "false")
+    monkeypatch.setattr(settings, "VISION_ONLY_MODE", False)
+    monkeypatch.setattr(settings, "ARTEMIS_ACTUATOR_BACKEND", "adb")
     monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", False)
     monkeypatch.delenv("RFNIT_PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("PURE_VISUAL_INPUT", raising=False)

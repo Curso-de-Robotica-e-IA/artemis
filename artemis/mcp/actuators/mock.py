@@ -53,7 +53,7 @@ class MockActuator(AdbActuator):
         # get_driver(ctx) returns a cached `_active_driver` when present
         # (artemis/drivers/factory.py), the established test seam.
         ctx._active_driver = driver
-        super().__init__(ctx)
+        super().__init__(ctx, enforce_non_invasive=False)
         self.driver = driver
         self._capabilities = capabilities if capabilities is not None else DEVICE_ACTIONS
         self._extensions = list(extensions or [])

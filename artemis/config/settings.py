@@ -611,12 +611,12 @@ class Settings(BaseSettings):
             try:
                 with socket.create_connection(("192.168.155.46", 11434), timeout=0.4):
                     pass
-            except Exception:
+            except OSError:
                 try:
                     with socket.create_connection(("127.0.0.1", 11434), timeout=0.4):
                         self.OPENAI_BASE_URL = str(self.OPENAI_BASE_URL).replace("192.168.155.46:11434", "127.0.0.1:11434")
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logger.debug(f"Local Ollama fallback socket probe skipped: {exc}")
 
         # Fallback for OCR & Vision API keys
         if not self.OCR_API_KEY and self.VISION_API_KEY:
@@ -769,13 +769,22 @@ def _parse_env_bool(value: str | None) -> bool | None:
 
 
 def is_vision_only_mode() -> bool:
-    """Check if VISION_ONLY_MODE is enabled via settings or environment."""
-    if hasattr(settings, "VISION_ONLY_MODE") and settings.VISION_ONLY_MODE:
-        return True
+    """Check if VISION_ONLY_MODE is enabled (process env takes precedence over .env/settings)."""
     val = os.environ.get(ENV_VISION_ONLY_MODE)
     if val is not None:
         return val.strip().lower() in ("true", "1", "yes", "on")
     return bool(getattr(settings, "VISION_ONLY_MODE", False))
+
+
+def is_non_invasive_mode() -> bool:
+    """Check if non-invasive execution mode is active (HTTP Touch API backend or VISION_ONLY_MODE)."""
+    if is_vision_only_mode():
+        return True
+    raw_backend = os.environ.get("ARTEMIS_ACTUATOR_BACKEND")
+    if raw_backend is None or not raw_backend.strip():
+        raw_backend = getattr(settings, "ARTEMIS_ACTUATOR_BACKEND", "adb")
+    backend = str(raw_backend).strip().strip("\"'").lower()
+    return backend == "http"
 
 
 def is_vision_coord_grid_enabled() -> bool:
@@ -801,12 +810,13 @@ def is_physical_camera_enabled() -> bool:
     return bool(getattr(settings, "USE_PHYSICAL_CAMERA", False))
 
 
-def is_pure_visual_input_mode() -> bool:
+def is_pure_visual_input_mode(*, default_non_invasive: bool = False) -> bool:
     """Returns whether RFNIT pure visual input mode is active.
 
     Checks ``RFNIT_PURE_VISUAL_INPUT`` / ``PURE_VISUAL_INPUT`` in env, then
     ``settings.RFNIT_PURE_VISUAL_INPUT``; when unset (``None``), follows
-    :func:`is_physical_camera_enabled`.
+    ``default_non_invasive``, :func:`is_physical_camera_enabled`, or
+    :func:`is_non_invasive_mode`.
     """
     for key in ("RFNIT_PURE_VISUAL_INPUT", "PURE_VISUAL_INPUT"):
         env_flag = _parse_env_bool(os.environ.get(key))
@@ -815,10 +825,10 @@ def is_pure_visual_input_mode() -> bool:
     configured = getattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
     if configured is not None:
         return bool(configured)
-    return is_physical_camera_enabled()
+    return default_non_invasive or is_physical_camera_enabled() or is_non_invasive_mode()
 
 
-def is_adb_launch_app_disabled() -> bool:
+def is_adb_launch_app_disabled(*, default_non_invasive: bool = False) -> bool:
     """Returns whether ADB ``manage_app`` launch/stop shortcuts are disabled.
 
     Checks ``DISABLE_ADB_LAUNCH_APP`` in env, then
@@ -831,7 +841,7 @@ def is_adb_launch_app_disabled() -> bool:
     configured = getattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
     if configured is not None:
         return bool(configured)
-    return is_pure_visual_input_mode()
+    return is_pure_visual_input_mode(default_non_invasive=default_non_invasive)
 
 
 def get_physical_camera_settle_ms() -> int:

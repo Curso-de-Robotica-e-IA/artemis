@@ -52,10 +52,14 @@ def test_flash_runner_tools_initialization(mock_context, monkeypatch):
     """Verify FlashRunner gathers correct active tools in standard ADB mode."""
     from artemis.config.settings import settings
 
+    monkeypatch.setenv("VISION_ONLY_MODE", "false")
+    monkeypatch.setenv("ARTEMIS_ACTUATOR_BACKEND", "adb")
     monkeypatch.setenv("USE_PHYSICAL_CAMERA", "false")
     monkeypatch.delenv("RFNIT_PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("DISABLE_ADB_LAUNCH_APP", raising=False)
+    monkeypatch.setattr(settings, "VISION_ONLY_MODE", False)
+    monkeypatch.setattr(settings, "ARTEMIS_ACTUATOR_BACKEND", "adb")
     monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", False)
     monkeypatch.setattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
     monkeypatch.setattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
@@ -106,9 +110,13 @@ def test_flash_runner_pure_visual_input_mode_hides_launch_and_input_text_and_tea
     """In physical camera mode, manage_app & input_text are omitted and virtual keyboard typing is taught."""
     from artemis.config.settings import settings
 
+    monkeypatch.setenv("VISION_ONLY_MODE", "false")
+    monkeypatch.setenv("ARTEMIS_ACTUATOR_BACKEND", "adb")
     monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
     monkeypatch.delenv("RFNIT_PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("DISABLE_ADB_LAUNCH_APP", raising=False)
+    monkeypatch.setattr(settings, "VISION_ONLY_MODE", False)
+    monkeypatch.setattr(settings, "ARTEMIS_ACTUATOR_BACKEND", "adb")
     monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", True)
     monkeypatch.setattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
     monkeypatch.setattr(settings, "DISABLE_ADB_LAUNCH_APP", None)

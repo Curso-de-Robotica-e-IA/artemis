@@ -159,6 +159,7 @@ from artemis.config.settings import (
     get_physical_camera_drain_ms,
     get_physical_camera_settle_ms,
     is_adb_launch_app_disabled,
+    is_non_invasive_mode,
     is_physical_camera_enabled,
     is_pure_visual_input_mode,
     is_vision_coord_grid_enabled,
@@ -182,6 +183,7 @@ __all__ = [
     "is_pure_visual_input_mode",
     "is_vision_coord_grid_enabled",
     "is_vision_only_mode",
+    "is_non_invasive_mode",
     "ENV_VISION_ONLY_MODE",
     "VISION_ONLY_NOTICE",
     # Paths & Dirs

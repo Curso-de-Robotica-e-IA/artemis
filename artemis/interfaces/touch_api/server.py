@@ -947,7 +947,11 @@ def create_touch_api_app(
                 runtime_ctx = _build_context(device_id=str(default_serial), width=w, height=h)
                 state_holder["ctx"] = runtime_ctx
 
-            act = AdbActuator(runtime_ctx, controller=state_holder["controller"])
+            act = AdbActuator(
+                runtime_ctx,
+                controller=state_holder["controller"],
+                enforce_non_invasive=False,
+            )
             state_holder["actuator"] = act
 
         act_ctx = getattr(act, "ctx", None)
@@ -1143,7 +1147,9 @@ def create_touch_api_app(
                 act.controller.ctx = new_ctx
         else:
             state_holder["actuator"] = AdbActuator(
-                new_ctx, controller=state_holder["controller"]
+                new_ctx,
+                controller=state_holder["controller"],
+                enforce_non_invasive=False,
             )
 
         body = DeviceConfigResponse(

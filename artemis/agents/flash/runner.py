@@ -310,17 +310,32 @@ class FlashRunner:
             tools.append(VIDEO_ANALYZER_TOOL)
         tools.append(REPORT_TASK_STATUS_TOOL)
         tools = [t for t in tools if not is_tool_denylisted(self.ctx, t.name, "flash")]
-        # Filter device-action declarations against the active actuator backend
-        # (falling back to the executor's default actuator) so disabled optional
-        # tools such as manage_app / input_text are hidden from the model too.
-        actuator = getattr(self.ctx, "actuator", None)
-        if actuator is None:
-            executor = getattr(self, "executor", None)
-            actuator = getattr(executor, "actuator", None)
+        # With an actuator installed (or resolved from the executor / non-invasive mode),
+        # drop declarations for device actions the backend does not implement.
+        actuator = getattr(self.ctx, "actuator", None) or getattr(
+            getattr(self, "executor", None), "actuator", None
+        )
         if actuator is not None and callable(getattr(actuator, "capabilities", None)):
             from artemis.mcp.action_manifest import filter_declarations
 
             tools = filter_declarations(tools, actuator, "flash")
+        from artemis.config.settings import (
+            is_adb_launch_app_disabled,
+            is_non_invasive_mode,
+            is_pure_visual_input_mode,
+        )
+
+        excluded: set[str] = set()
+        if is_non_invasive_mode():
+            from artemis.mcp.actuators.adb import NON_INVASIVE_BASE_EXCLUDED_ACTIONS
+
+            excluded |= NON_INVASIVE_BASE_EXCLUDED_ACTIONS
+        if is_adb_launch_app_disabled():
+            excluded.add("manage_app")
+        if is_pure_visual_input_mode():
+            excluded.add("input_text")
+        if excluded:
+            tools = [t for t in tools if t.name not in excluded]
         return tools
 
     def _prune_intermediate_screenshots(self, messages: list[BaseMessage]) -> None:

@@ -33,6 +33,7 @@ from typing import Any
 
 from artemis.config.settings import (
     is_adb_launch_app_disabled,
+    is_non_invasive_mode,
     is_pure_visual_input_mode,
 )
 from artemis.context import ArtemisContext
@@ -43,7 +44,31 @@ from third_party.mobile_use.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-__all__ = ["AdbActuator", "find_element_at_coords", "ensure_focus_at_coords"]
+#: Non-launch/non-typing system-channel actions always disabled in non-invasive mode.
+NON_INVASIVE_BASE_EXCLUDED_ACTIONS: frozenset[str] = frozenset(
+    {
+        "open_link",
+        "wait_for_text",
+        "focus_and_clear_text",
+        "erase_one_char",
+    }
+)
+
+#: System-channel device actions disabled in non-invasive / vision-only mode.
+NON_INVASIVE_EXCLUDED_ACTIONS: frozenset[str] = NON_INVASIVE_BASE_EXCLUDED_ACTIONS | frozenset(
+    {
+        "manage_app",
+        "input_text",
+    }
+)
+
+__all__ = [
+    "AdbActuator",
+    "NON_INVASIVE_BASE_EXCLUDED_ACTIONS",
+    "NON_INVASIVE_EXCLUDED_ACTIONS",
+    "find_element_at_coords",
+    "ensure_focus_at_coords",
+]
 
 
 def find_element_at_coords(elements: list[dict], x: int, y: int) -> dict | None:
@@ -109,18 +134,25 @@ class AdbActuator:
         self,
         ctx: ArtemisContext,
         controller: UnifiedMobileController | None = None,
+        *,
+        enforce_non_invasive: bool = True,
     ):
         self.ctx = ctx
         self.controller = controller or UnifiedMobileController(ctx)
+        self._enforce_non_invasive = enforce_non_invasive
 
     # --- Contract --------------------------------------------------------------------
 
     def capabilities(self) -> frozenset[str]:
+        if not self._enforce_non_invasive:
+            return DEVICE_ACTIONS
         caps = set(DEVICE_ACTIONS)
+        if is_non_invasive_mode():
+            caps -= NON_INVASIVE_BASE_EXCLUDED_ACTIONS
+            caps.discard("press_key")
         if is_adb_launch_app_disabled():
             caps.discard("manage_app")
         if is_pure_visual_input_mode():
-            caps.discard("manage_app")
             caps.discard("input_text")
         return frozenset(caps)
 
@@ -202,11 +234,12 @@ class AdbActuator:
         target: tuple[int, int] | None = None,
         clear_exist: bool = True,
     ) -> ActionResult:
-        if "input_text" not in self.capabilities() and is_pure_visual_input_mode():
+        if self._enforce_non_invasive and is_pure_visual_input_mode():
             return ActionResult.failure(
                 "input_text",
-                "Direct ADB text injection is disabled in pure visual input mode. Tap the "
-                "search/input field and tap each letter key individually on the on-screen keyboard.",
+                "Direct text injection is disabled in non-invasive mode. Tap the input field "
+                "to open the on-screen virtual keyboard and tap each key individually using "
+                "click or click_sequence.",
                 code=ActionCode.UNSUPPORTED,
             )
         coords = None
@@ -269,6 +302,14 @@ class AdbActuator:
         )
 
     async def press_key(self, key: str) -> ActionResult:
+        if self._enforce_non_invasive and is_non_invasive_mode():
+            return ActionResult.failure(
+                "press_key",
+                "Direct key event injection (press_key) is disabled in non-invasive mode on "
+                "the ADB actuator. Use visual touch gestures (click or swipe on the on-screen "
+                "navigation bar or virtual keyboard) instead.",
+                code=ActionCode.UNSUPPORTED,
+            )
         key_str = str(key).lower()
         if not key_str:
             return ActionResult.failure(
@@ -315,11 +356,11 @@ class AdbActuator:
         return ActionResult.success("press_key", f"Pressed key '{key}'.")
 
     async def manage_app(self, action: str, app_name: str) -> ActionResult:
-        if "manage_app" not in self.capabilities() and is_adb_launch_app_disabled():
+        if self._enforce_non_invasive and is_adb_launch_app_disabled():
             return ActionResult.failure(
                 "manage_app",
-                "ADB app launch/stop is disabled in physical camera / pure visual input mode. "
-                "Navigate visually on screen to open the app.",
+                "manage_app is disabled in vision-only / non-invasive mode. Locate and launch "
+                "the app visually via the home screen, app drawer swipes, or launcher search bar.",
                 code=ActionCode.UNSUPPORTED,
             )
         # Imported lazily: launch_app pulls in tool wrappers that are costly at import.
@@ -381,6 +422,13 @@ class AdbActuator:
     async def wait_for_text(
         self, text: str, wait_state: str | None = None, timeout_ms: int | None = None
     ) -> ActionResult:
+        if self._enforce_non_invasive and is_non_invasive_mode():
+            return ActionResult.failure(
+                "wait_for_text",
+                "UI-tree text polling (wait_for_text) is disabled in non-invasive mode. "
+                "Visually inspect the screen and use wait_for_delay instead.",
+                code=ActionCode.UNSUPPORTED,
+            )
         timeout_s = (timeout_ms or 5000) / 1000.0
         start = time.time()
         found = False
@@ -410,18 +458,40 @@ class AdbActuator:
         )
 
     async def open_link(self, url: str) -> ActionResult:
+        if self._enforce_non_invasive and is_non_invasive_mode():
+            return ActionResult.failure(
+                "open_link",
+                "Direct deep-link opening (open_link) is disabled in non-invasive mode. "
+                "Open the browser visually and navigate using touch gestures instead.",
+                code=ActionCode.UNSUPPORTED,
+            )
         success = await self.controller.open_url(url)
         if success:
             return ActionResult.success("open_link", f"Opened link '{url}'.")
         return ActionResult.failure("open_link", f"Failed to open link '{url}'.")
 
     async def erase_one_char(self) -> ActionResult:
+        if self._enforce_non_invasive and is_non_invasive_mode():
+            return ActionResult.failure(
+                "erase_one_char",
+                "Direct keyevent deletion (erase_one_char) is disabled in non-invasive mode. "
+                "Tap the Backspace key on the on-screen virtual keyboard instead.",
+                code=ActionCode.UNSUPPORTED,
+            )
         success = await self.controller.erase_text(nb_chars=1)
         if success:
             return ActionResult.success("erase_one_char", "Erased one character.")
         return ActionResult.failure("erase_one_char", "Failed to erase one character.")
 
     async def focus_and_clear_text(self, nx: int, ny: int) -> ActionResult:
+        if self._enforce_non_invasive and is_non_invasive_mode():
+            return ActionResult.failure(
+                "focus_and_clear_text",
+                "Direct focus and text clearing (focus_and_clear_text) is disabled in "
+                "non-invasive mode. Tap the input field and use the on-screen virtual "
+                "keyboard Backspace key instead.",
+                code=ActionCode.UNSUPPORTED,
+            )
         x, y = self._to_px(nx, ny)
         err = await ensure_focus_at_coords(self.controller, x, y)
         if err:
@@ -446,6 +516,8 @@ class AdbActuator:
         return await self.controller.take_screenshot()
 
     async def get_ui_elements(self) -> Any:
+        if self._enforce_non_invasive and is_non_invasive_mode():
+            return []
         return await self.controller.get_ui_elements()
 
     async def get_screen_data(self, skip_settling: bool = False) -> Any:
