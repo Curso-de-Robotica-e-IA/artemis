@@ -146,6 +146,7 @@ async def test_service_evicts_expired_tickets_and_promotes_next():
 @pytest.mark.asyncio
 async def test_client_disabled_when_env_not_configured(monkeypatch):
     monkeypatch.delenv(ENV_GPU_QUEUE_URL, raising=False)
+    monkeypatch.setattr("artemis.runtime.gpu_queue.settings.ARTEMIS_GPU_QUEUE_URL", None)
 
     status = await fetch_gpu_queue_status()
     assert status.configured is False
@@ -165,7 +166,7 @@ async def test_client_fails_closed_when_configured_but_unreachable(monkeypatch):
         raise httpx.ConnectError("Connection refused", request=request)
 
     transport = httpx.MockTransport(_failing_handler)
-    monkeypatch.setenv(ENV_GPU_QUEUE_URL, "http://gpu-queue.offline:8090")
+    monkeypatch.setenv(ENV_GPU_QUEUE_URL, "http://gpu-queue.offline:11430")
 
     status = await fetch_gpu_queue_status(transport=transport)
     assert status.configured is True
@@ -286,7 +287,7 @@ def test_format_queue_wait_message_pluralization():
 async def test_admin_console_run_fails_closed_when_gpu_queue_unavailable(monkeypatch):
     async def _fail_unavailable():
         raise GpuQueueUnavailableError(
-            "GPU queue is configured (ARTEMIS_GPU_QUEUE_URL=http://gpu:8090), "
+            "GPU queue is configured (ARTEMIS_GPU_QUEUE_URL=http://gpu:11430), "
             "but the queue service is unavailable."
         )
 
@@ -312,7 +313,7 @@ async def test_admin_console_system_gpu_queue_endpoint_returns_anonymous_status(
         return GpuQueueStatus(
             configured=True,
             available=True,
-            url="http://gpu:8090",
+            url="http://gpu:11430",
             busy=True,
             active_count=1,
             waiting_count=2,
@@ -336,7 +337,7 @@ async def test_admin_console_system_gpu_queue_endpoint_returns_anonymous_status(
     assert response.json() == {
         "configured": True,
         "available": True,
-        "url": "http://gpu:8090",
+        "url": "http://gpu:11430",
         "busy": True,
         "active_count": 1,
         "waiting_count": 2,

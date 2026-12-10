@@ -4,7 +4,7 @@ services:
     container_name: artemis-gpu-queue
     restart: unless-stopped
     ports:
-      - "8090:8090"
+      - "11430:11430"
     environment:
       # Tempo sem heartbeat para expirar um ticket órfão (crash/queda de rede)
       GPU_QUEUE_TTL_SECONDS: "45"
@@ -17,7 +17,7 @@ services:
           "CMD",
           "python",
           "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=2)",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:11430/health', timeout=2)",
         ]
       interval: 15s
       timeout: 3s

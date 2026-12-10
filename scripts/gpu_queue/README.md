@@ -16,8 +16,8 @@ docker compose up -d --build
 Verifique se está respondendo:
 
 ```bash
-curl http://localhost:8090/health
-curl http://localhost:8090/status
+curl http://localhost:11430/health
+curl http://localhost:11430/status
 ```
 
 ## Como configurar no ARTEMIS de cada estação
@@ -25,7 +25,7 @@ curl http://localhost:8090/status
 Adicione no `.env` de cada máquina local (mantendo o `OPENAI_BASE_URL` do Ollama exatamente como já está):
 
 ```env
-ARTEMIS_GPU_QUEUE_URL=http://<IP_DA_MAQUINA_CENTRAL>:8090
+ARTEMIS_GPU_QUEUE_URL=http://<IP_DA_MAQUINA_CENTRAL>:11430
 ```
 
 Variáveis opcionais no cliente ARTEMIS:
