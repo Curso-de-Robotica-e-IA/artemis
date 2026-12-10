@@ -49,7 +49,7 @@ class HttpTouchActuator(AdbActuator):
         if client is not None and str(client.base_url).rstrip("/"):
             default_base_url = str(client.base_url).rstrip("/")
         else:
-            default_base_url = getattr(settings, "ARTEMIS_TOUCH_API_URL", "http://127.0.0.1:8001")
+            default_base_url = getattr(settings, "ARTEMIS_TOUCH_API_URL", "http://127.0.0.1:11431")
         self.base_url = (base_url or default_base_url).rstrip("/")
         self.timeout_s = timeout_s or float(getattr(settings, "ARTEMIS_TOUCH_API_TIMEOUT_S", 30.0))
         self.device_timeout_s = device_timeout_s or max(

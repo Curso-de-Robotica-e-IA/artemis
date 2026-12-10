@@ -143,7 +143,7 @@ class Settings(BaseSettings):
         description="Device actuation backend: 'adb' for direct ADB, or 'http' for HTTP Touch API.",
     )
     ARTEMIS_TOUCH_API_URL: str = Field(
-        default="http://127.0.0.1:8001",
+        default="http://127.0.0.1:11431",
         description="Base URL for the HTTP Touch API server.",
     )
     ARTEMIS_TOUCH_API_TIMEOUT_S: float = Field(

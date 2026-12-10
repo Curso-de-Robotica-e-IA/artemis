@@ -22,11 +22,11 @@ Quando configurado com `ARTEMIS_ACTUATOR_BACKEND=http`, o ARTEMIS instancia o [`
 | Variável | Padrão | Onde é usada | Descrição |
 | :--- | :--- | :--- | :--- |
 | `ARTEMIS_ACTUATOR_BACKEND` | `"adb"` | Cliente (ARTEMIS) | Define o backend de atuação (`"adb"` ou `"http"`). |
-| `ARTEMIS_TOUCH_API_URL` | `"http://127.0.0.1:8001"` | Cliente (`HttpTouchActuator`) | URL base da Touch API. |
+| `ARTEMIS_TOUCH_API_URL` | `"http://127.0.0.1:11431"` | Cliente (`HttpTouchActuator`) | URL base da Touch API. |
 | `ARTEMIS_TOUCH_API_TIMEOUT_S` | `30.0` | Cliente (`HttpTouchActuator`) | Timeout em segundos para requisições normais de ação (`/tap`, `/swipe`, etc.). |
 | `ARTEMIS_TOUCH_API_DEVICE_TIMEOUT_S` | `300.0` | Cliente (`Agent` / `HttpTouchActuator`) | Timeout em segundos exclusivo para a chamada inicial `POST /device` (no robô físico, a conexão e calibração inicial levam 3+ minutos). |
 | `TOUCH_API_HOST` | `"127.0.0.1"` | Servidor (`server.py`) | Host de bind do servidor Uvicorn de referência. |
-| `TOUCH_API_PORT` | `8001` | Servidor (`server.py`) | Porta de bind do servidor Uvicorn de referência. |
+| `TOUCH_API_PORT` | `11431` | Servidor (`server.py`) | Porta de bind do servidor Uvicorn de referência. |
 | `ADB_DEVICE_SERIAL` | `"default"` | Servidor (`server.py`) | Serial ADB padrão caso `POST /device` não tenha sido chamado. |
 
 ### Como Executar o Servidor de Referência
@@ -34,7 +34,7 @@ Quando configurado com `ARTEMIS_ACTUATOR_BACKEND=http`, o ARTEMIS instancia o [`
 ```bash
 uv run python -m artemis.interfaces.touch_api.server
 # ou via uvicorn:
-uv run uvicorn artemis.interfaces.touch_api.server:app --host 127.0.0.1 --port 8001
+uv run uvicorn artemis.interfaces.touch_api.server:app --host 127.0.0.1 --port 11431
 ```
 
 ---
@@ -593,5 +593,5 @@ Ao criar uma nova implementação da Touch API (por exemplo, para controlar outr
 5. **Aponte o ARTEMIS para sua nova API**:
    ```bash
    export ARTEMIS_ACTUATOR_BACKEND=http
-   export ARTEMIS_TOUCH_API_URL=http://seu-servidor:8001
+   export ARTEMIS_TOUCH_API_URL=http://seu-servidor:11431
    ```

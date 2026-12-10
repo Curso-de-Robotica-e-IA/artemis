@@ -185,14 +185,14 @@ ARTEMIS includes a lightweight ASGI HTTP server (`Starlette` + `Uvicorn`) that d
 Launch the server using `uv run python -m artemis.interfaces.touch_api.server` or directly through `uvicorn`:
 
 ```bash
-# Start on default host and port (127.0.0.1:8001)
+# Start on default host and port (127.0.0.1:11431)
 uv run python -m artemis.interfaces.touch_api.server
 
 # Or with custom host and port via environment variables
-TOUCH_API_HOST=0.0.0.0 TOUCH_API_PORT=8001 uv run python -m artemis.interfaces.touch_api.server
+TOUCH_API_HOST=0.0.0.0 TOUCH_API_PORT=11431 uv run python -m artemis.interfaces.touch_api.server
 
 # Or launch directly with uvicorn
-uv run uvicorn artemis.interfaces.touch_api.server:app --host 127.0.0.1 --port 8001
+uv run uvicorn artemis.interfaces.touch_api.server:app --host 127.0.0.1 --port 11431
 ```
 
 ### 2. Configuring ARTEMIS to Use the HTTP Backend
@@ -204,7 +204,7 @@ To instruct ARTEMIS (`artemis run`, `ArtemisRunner`, or `Agent`) to route device
 ARTEMIS_ACTUATOR_BACKEND=http
 
 # Base URL and timeout for the Touch API server
-ARTEMIS_TOUCH_API_URL=http://127.0.0.1:8001
+ARTEMIS_TOUCH_API_URL=http://127.0.0.1:11431
 ARTEMIS_TOUCH_API_TIMEOUT_S=30.0
 ```
 
@@ -214,7 +214,7 @@ Once set, any action (`click`, `swipe`, `input_text`, etc.) executed by ARTEMIS 
 
 * **Health Check** (`GET /health`):
   ```bash
-  curl http://127.0.0.1:8001/health
+  curl http://127.0.0.1:11431/health
   ```
   Returns the service status and current active device info:
   ```json
@@ -232,7 +232,7 @@ Once set, any action (`click`, `swipe`, `input_text`, etc.) executed by ARTEMIS 
 * **Configure Device** (`POST /device`):
   Sets the active device serial or `IP:port`, auto-queries screen dimensions (`wm size`) via ADB, and stores them:
   ```bash
-  curl -X POST http://127.0.0.1:8001/device \
+  curl -X POST http://127.0.0.1:11431/device \
     -H "Content-Type: application/json" \
     -d '{"device_id": "emulator-5554"}'
   ```

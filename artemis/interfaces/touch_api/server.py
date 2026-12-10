@@ -679,7 +679,7 @@ def main() -> None:
     import uvicorn
 
     host = os.environ.get("TOUCH_API_HOST", "127.0.0.1")
-    port = int(os.environ.get("TOUCH_API_PORT", "8001"))
+    port = int(os.environ.get("TOUCH_API_PORT", "11431"))
     uvicorn.run(app, host=host, port=port)
 
 

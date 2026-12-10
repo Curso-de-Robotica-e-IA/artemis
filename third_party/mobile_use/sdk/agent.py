@@ -219,7 +219,7 @@ class AgentBase:
         from artemis.mcp.actuators.http_touch import HttpTouchActuator
 
         device_id = self._device_context.device_id
-        touch_url = getattr(settings, "ARTEMIS_TOUCH_API_URL", "http://127.0.0.1:8001")
+        touch_url = getattr(settings, "ARTEMIS_TOUCH_API_URL", "http://127.0.0.1:11431")
         device_timeout_s = float(
             getattr(settings, "ARTEMIS_TOUCH_API_DEVICE_TIMEOUT_S", 300.0)
         )

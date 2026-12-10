@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from artemis.config.settings import settings
+from artemis.config.settings import Settings, settings
 from artemis.context import ArtemisContext, DeviceContext, DevicePlatform
 from artemis.mcp.action_manifest import DEVICE_ACTIONS, validate_actuator
 from artemis.mcp.actuators import (
@@ -346,7 +346,7 @@ async def test_agent_startup_mandatorily_calls_touch_api_device(monkeypatch):
 
     HttpTouchActuator.reset_synced_devices()
     monkeypatch.setattr(settings, "ARTEMIS_ACTUATOR_BACKEND", "http")
-    monkeypatch.setattr(settings, "ARTEMIS_TOUCH_API_URL", "http://127.0.0.1:8001")
+    monkeypatch.setattr(settings, "ARTEMIS_TOUCH_API_URL", "http://127.0.0.1:11431")
     monkeypatch.setattr(settings, "ARTEMIS_TOUCH_API_DEVICE_TIMEOUT_S", 240.0)
     monkeypatch.setenv("ARTEMIS_FAKE_LLM", "1")
 
@@ -487,4 +487,23 @@ async def test_long_press_forwards_duration_and_scales_http_timeout(
                 assert lp_call.args[0].endswith("/long-press")
                 assert lp_call.kwargs["json"] == {"nx": 300, "ny": 400, "duration_ms": 45000}
                 assert lp_call.kwargs["timeout"] == 55.0
+
+
+def test_touch_api_default_port_is_11431(monkeypatch):
+    """Settings and Touch API server entrypoint must default to port 11431."""
+    from artemis.interfaces.touch_api import server as touch_api_server
+
+    assert Settings.model_fields["ARTEMIS_TOUCH_API_URL"].default == "http://127.0.0.1:11431"
+
+    monkeypatch.delenv("TOUCH_API_HOST", raising=False)
+    monkeypatch.delenv("TOUCH_API_PORT", raising=False)
+
+    with patch("uvicorn.run") as mock_uvicorn_run:
+        touch_api_server.main()
+
+    mock_uvicorn_run.assert_called_once_with(
+        touch_api_server.app,
+        host="127.0.0.1",
+        port=11431,
+    )
 
