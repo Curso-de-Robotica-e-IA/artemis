@@ -83,6 +83,7 @@ from artemis.data_engine.context_vars import CURRENT_TRACE_ID
 from artemis.data_engine.trace import trace
 from artemis.graph.perception import _check_injected_instruction_file
 from artemis.graph.state import State
+from artemis.llm.google import is_google_provider
 from artemis.llm.structured import ParseFailure, parse_structured
 from artemis.mcp.action_executor import McpActionExecutor
 from artemis.mcp.observation import observe
@@ -393,11 +394,30 @@ class FlashRunner:
     #: The model of the current run; decides how screenshot tool results travel.
     _llm = None
 
+    def _configured_operator_provider(self) -> str:
+        """Returns the configured operator/default provider name, if explicitly set."""
+        llm_cfg = getattr(self.ctx, "llm_config", None) if self.ctx is not None else None
+        if llm_cfg is None:
+            return ""
+        for attr in ("operator", "default"):
+            node = getattr(llm_cfg, attr, None)
+            provider = _extract_provider_name(getattr(node, "provider", None))
+            if provider:
+                return provider
+        return ""
+
     def _init_llm(self):
         """Initializes the Universal LLM via the Service Layer."""
         try:
             return get_llm(self.ctx, name="operator")
         except Exception as e:
+            configured_provider = self._configured_operator_provider()
+            if configured_provider and not is_google_provider(configured_provider):
+                logger.error(
+                    f"Failed to initialize configured {configured_provider} operator LLM for "
+                    f"FlashRunner: {e}"
+                )
+                raise
             logger.warning(f"Failed to get operator LLM from config, using default: {e}")
 
             return RobustChatModelWrapper(get_google_llm(model_name="gemini-2.5-flash"), self.ctx)

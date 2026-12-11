@@ -903,3 +903,63 @@ def test_flash_runner_disables_contending_local_ollama_summarizer_and_extends_ti
     assert FlashRunner._resolve_hard_timeout(ollama_llm) == 300.0
     assert FlashRunner._resolve_hard_timeout(vllm_llm) == 300.0
     assert FlashRunner._resolve_hard_timeout(google_llm) == 180.0
+
+
+def test_flash_runner_init_llm_raises_for_non_google_provider_instead_of_gemini_fallback(
+    mock_context,
+):
+    """Non-Google operator providers must raise instead of silently falling back to Gemini."""
+    mock_context.llm_config.operator = SimpleNamespace(
+        provider="ollama", model="qwen3.8-max:27b"
+    )
+    mock_context.llm_config.default = SimpleNamespace(
+        provider="ollama", model="qwen3.8-max:27b"
+    )
+
+    with (
+        patch("artemis.controllers.unified_controller.get_driver"),
+        patch(
+            "artemis.agents.flash.runner.get_llm",
+            side_effect=RuntimeError("ollama unreachable"),
+        ),
+        patch("artemis.agents.flash.runner.get_google_llm") as mock_google_llm,
+    ):
+        runner = FlashRunner(mock_context, goal="g")
+        with pytest.raises(RuntimeError, match="ollama unreachable"):
+            runner._init_llm()
+
+    mock_google_llm.assert_not_called()
+
+    # Google (or unset Mock) provider keeps the legacy Gemini fallback behavior.
+    mock_context.llm_config.operator = SimpleNamespace(
+        provider="google", model="gemini-3.5-flash"
+    )
+    with (
+        patch("artemis.controllers.unified_controller.get_driver"),
+        patch(
+            "artemis.agents.flash.runner.get_llm",
+            side_effect=RuntimeError("google config error"),
+        ),
+        patch("artemis.agents.flash.runner.get_google_llm", return_value=Mock()) as mock_google_llm,
+    ):
+        google_runner = FlashRunner(mock_context, goal="g")
+        wrapper = google_runner._init_llm()
+
+    mock_google_llm.assert_called_once_with(model_name="gemini-2.5-flash")
+    assert wrapper.base_model is mock_google_llm.return_value
+
+    unset_ctx = Mock()
+    unset_ctx.llm_config = Mock()
+    with (
+        patch("artemis.controllers.unified_controller.get_driver"),
+        patch(
+            "artemis.agents.flash.runner.get_llm",
+            side_effect=RuntimeError("unset config error"),
+        ),
+        patch("artemis.agents.flash.runner.get_google_llm", return_value=Mock()) as mock_unset_llm,
+    ):
+        unset_runner = FlashRunner(unset_ctx, goal="g")
+        unset_wrapper = unset_runner._init_llm()
+
+    mock_unset_llm.assert_called_once_with(model_name="gemini-2.5-flash")
+    assert unset_wrapper.base_model is mock_unset_llm.return_value

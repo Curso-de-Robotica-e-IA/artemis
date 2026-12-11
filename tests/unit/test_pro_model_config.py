@@ -18,9 +18,13 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
+
+from pydantic import SecretStr
+import pytest
 
 from artemis.agents.flash.summarizer import VisualStepSummarizer
+from artemis.config import settings
 from artemis.config.agent import (
     AgentGlobalConfig,
     MemoryChunkingConfig,
@@ -30,6 +34,9 @@ from artemis.config.agent import (
 from artemis.config.llm import LLMConfig, _expand_default_into_nodes
 from artemis.context import ArtemisContext
 from artemis.memory.chunking import HistoryChunkManager, StepCapsuleLens
+from artemis.sdk.agent import Agent
+from artemis.sdk.builders import Builders
+from third_party.mobile_use.sdk.types.task import AgentProfile
 
 
 def test_agent_sub_configs_allow_missing_model_and_inherit_default(tmp_path: Path):
@@ -170,3 +177,100 @@ def test_chunking_lens_routes_non_google_provider_and_inherits_default():
     assert mgr._model_name == "qwen3.8:27b"
     assert mgr.capsule_service.lens._fallback_provider == "openai"
     assert mgr.capsule_service.lens._fallback_model_name == "gpt-5.4"
+
+
+@pytest.mark.asyncio
+async def test_agent_prewarm_skips_google_for_non_google_provider(monkeypatch):
+    """Gemini connection pre-warming must not fire when the active config uses Ollama/local models."""
+    monkeypatch.delenv("ARTEMIS_FAKE_LLM", raising=False)
+    monkeypatch.setattr(settings, "GOOGLE_API_KEY", SecretStr("dummy-gemini-key"))
+
+    llm_cfg = LLMConfig.model_validate(
+        _expand_default_into_nodes(
+            {"default": {"provider": "ollama", "model": "qwen3.8-max:27b"}}
+        )
+    )
+    agent_cfg = (
+        Builders.AgentConfig.with_default_profile(AgentProfile(name="default", llm_config=llm_cfg))
+        .build(validate_profiles=False)
+    )
+    agent = Agent(config=agent_cfg)
+
+    with (
+        patch("artemis.sdk.agent.genai.Client") as mock_genai_client,
+        patch("artemis.sdk.agent.ChatGoogleGenerativeAI") as mock_chat_google,
+        patch("artemis.sdk.agent.publish_startup_progress") as mock_progress,
+    ):
+        await agent._prewarm_llm_connections()
+
+    mock_genai_client.assert_not_called()
+    mock_chat_google.assert_not_called()
+    mock_progress.assert_called_once_with(
+        "model_ready",
+        "Model connection will initialize on first use",
+        session_id=agent._session_id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_agent_prewarm_uses_configured_google_model_and_handles_gather_errors(monkeypatch):
+    """Google pre-warming uses the configured Google model and reports gather exceptions cleanly."""
+    monkeypatch.delenv("ARTEMIS_FAKE_LLM", raising=False)
+    monkeypatch.setattr(settings, "GOOGLE_API_KEY", SecretStr("dummy-gemini-key"))
+
+    llm_cfg = LLMConfig.model_validate(
+        _expand_default_into_nodes(
+            {"default": {"provider": "google", "model": "google/gemini-3.5-flash"}}
+        )
+    )
+    agent_cfg = (
+        Builders.AgentConfig.with_default_profile(AgentProfile(name="default", llm_config=llm_cfg))
+        .build(validate_profiles=False)
+    )
+    agent = Agent(config=agent_cfg)
+
+    mock_client = Mock()
+    mock_client.aio.models.count_tokens = AsyncMock(return_value=1)
+    mock_chat = Mock()
+    mock_chat.ainvoke = AsyncMock(return_value="ok")
+
+    with (
+        patch("artemis.sdk.agent.genai.Client", return_value=mock_client),
+        patch("artemis.sdk.agent.ChatGoogleGenerativeAI", return_value=mock_chat) as mock_chat_cls,
+        patch("artemis.sdk.agent.publish_startup_progress") as mock_progress,
+        patch("artemis.sdk.agent.logger") as mock_logger,
+    ):
+        await agent._prewarm_llm_connections()
+
+    mock_chat_cls.assert_called_once_with(
+        model="gemini-3.5-flash", google_api_key="dummy-gemini-key"
+    )
+    mock_client.aio.models.count_tokens.assert_awaited_once_with(
+        model="gemini-3.5-flash", contents="ping"
+    )
+    mock_chat.ainvoke.assert_awaited_once_with("ping")
+    mock_logger.success.assert_called_once()
+    mock_progress.assert_any_call(
+        "model_ready", "Model connection is ready", session_id=agent._session_id
+    )
+
+    mock_client_err = Mock()
+    mock_client_err.aio.models.count_tokens = AsyncMock(return_value=1)
+    mock_chat_err = Mock()
+    mock_chat_err.ainvoke = AsyncMock(side_effect=RuntimeError("429 RESOURCE_EXHAUSTED"))
+
+    with (
+        patch("artemis.sdk.agent.genai.Client", return_value=mock_client_err),
+        patch("artemis.sdk.agent.ChatGoogleGenerativeAI", return_value=mock_chat_err),
+        patch("artemis.sdk.agent.publish_startup_progress") as mock_progress_err,
+        patch("artemis.sdk.agent.logger") as mock_logger_err,
+    ):
+        await agent._prewarm_llm_connections()
+
+    mock_logger_err.success.assert_not_called()
+    mock_logger_err.warning.assert_called_once()
+    mock_progress_err.assert_any_call(
+        "model_ready",
+        "Model connection will initialize on first use",
+        session_id=agent._session_id,
+    )

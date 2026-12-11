@@ -16,6 +16,7 @@ import asyncio
 import inspect
 import os
 import re
+from typing import Any
 
 import uuid
 from pathlib import Path
@@ -41,6 +42,7 @@ from artemis.context import (
 )
 from artemis.data_engine.engine import DataEngine
 from artemis.graph.state import State
+from artemis.llm.google import is_google_provider, strip_provider_prefix
 from artemis.runtime import trace_store
 from artemis.runtime.cancel_requests import watch_for_cancel_request
 from artemis.sdk.run_outcome import attach_test_summary, resolve_trace_suffix
@@ -126,6 +128,86 @@ class Agent(AgentBase):
         self._initialized = False
         self._task_lock = asyncio.Lock()
 
+    def _resolve_google_prewarm_target(self) -> tuple[str | None, list[str]]:
+        """Inspect configured profiles to see if any node uses Google Gemini."""
+        config = getattr(self, "_config", None)
+        if config is None:
+            return None, []
+
+        profiles: list[Any] = []
+        seen_profile_ids: set[int] = set()
+        default_profile = getattr(config, "default_profile", None)
+        if default_profile is not None:
+            seen_profile_ids.add(id(default_profile))
+            profiles.append(default_profile)
+
+        agent_profiles = getattr(config, "agent_profiles", None)
+        if isinstance(agent_profiles, dict):
+            for prof in agent_profiles.values():
+                if prof is not None and id(prof) not in seen_profile_ids:
+                    seen_profile_ids.add(id(prof))
+                    profiles.append(prof)
+
+        agent_attrs = (
+            "operator",
+            "default",
+            "planner",
+            "summarizer",
+            "checker",
+            "explorer",
+            "operator_summarizer",
+            "log_reader_sub_agent",
+            "log_analyzer",
+            "diagnoser",
+            "planner_avatar",
+            "history_analyzer_expert",
+            "diagnoser_expert",
+            "history_analyzer",
+            "validator_pixel_safety_net",
+            "planner_validation",
+            "output_analyzer",
+        )
+        util_attrs = ("outputter", "hopper", "video_analyzer", "object_detector")
+
+        seen_providers: list[str] = []
+        google_model: str | None = None
+
+        for prof in profiles:
+            llm_config = getattr(prof, "llm_config", None)
+            if llm_config is None:
+                continue
+
+            nodes: list[Any] = [getattr(llm_config, attr, None) for attr in agent_attrs]
+            utils_cfg = getattr(llm_config, "utils", None)
+            if utils_cfg is not None:
+                nodes.extend(getattr(utils_cfg, attr, None) for attr in util_attrs)
+
+            for node in nodes:
+                if node is None:
+                    continue
+                raw_provider = getattr(node, "provider", None)
+                if isinstance(raw_provider, str):
+                    provider = raw_provider.strip().lower()
+                else:
+                    enum_val = getattr(raw_provider, "value", None)
+                    provider = enum_val.strip().lower() if isinstance(enum_val, str) else ""
+                if not provider:
+                    continue
+
+                if provider not in seen_providers:
+                    seen_providers.append(provider)
+
+                if google_model is None and is_google_provider(provider):
+                    raw_model = getattr(node, "model", None)
+                    stripped = (
+                        strip_provider_prefix(raw_model).strip()
+                        if isinstance(raw_model, str)
+                        else ""
+                    )
+                    google_model = stripped or "gemini-3.5-flash"
+
+        return google_model, seen_providers
+
     async def _prewarm_llm_connections(self, api_key: str | None = None):
         """Pre-warms the HTTP2/gRPC connection pools for both Native GenAI and LangChain clients in the background."""
         if os.environ.get("ARTEMIS_FAKE_LLM") == "1":
@@ -134,10 +216,27 @@ class Agent(AgentBase):
                 "model_ready", "Model connection is ready (fake LLM)", session_id=self._session_id
             )
             return
+
+        google_model, providers = self._resolve_google_prewarm_target()
+        if google_model is None:
+            provider_summary = ", ".join(providers) or "none"
+            logger.info(
+                "Skipping Gemini API connection pre-warming: "
+                f"active LLM config uses non-Google provider(s) ({provider_summary})."
+            )
+            publish_startup_progress(
+                "model_ready",
+                "Model connection will initialize on first use",
+                session_id=self._session_id,
+            )
+            return
+
         publish_startup_progress(
             "model_warmup", "Warming the model connection", session_id=self._session_id
         )
-        logger.info("Starting background pre-warming of Gemini API connection pools...")
+        logger.info(
+            f"Starting background pre-warming of Gemini API connection pools ({google_model})..."
+        )
         try:
             key = api_key
             if not key and settings.GOOGLE_API_KEY:
@@ -156,18 +255,29 @@ class Agent(AgentBase):
             client = genai.Client(api_key=key)
 
             # 2. Pre-warm LangChain client
-            chat = ChatGoogleGenerativeAI(model="gemini-3.8-flash", google_api_key=key)
+            chat = ChatGoogleGenerativeAI(model=google_model, google_api_key=key)
 
             # Fire both calls concurrently in the background
-            await asyncio.gather(
-                client.aio.models.count_tokens(model="gemini-3.8-flash", contents="ping"),
+            results = await asyncio.gather(
+                client.aio.models.count_tokens(model=google_model, contents="ping"),
                 chat.ainvoke("ping"),
                 return_exceptions=True,
             )
-            logger.success("Gemini API connection pools successfully pre-warmed.")
-            publish_startup_progress(
-                "model_ready", "Model connection is ready", session_id=self._session_id
-            )
+            errors = [res for res in results if isinstance(res, Exception)]
+            if errors:
+                logger.warning(
+                    f"Gemini API connection pre-warming failed for {google_model}: {errors[0]}"
+                )
+                publish_startup_progress(
+                    "model_ready",
+                    "Model connection will initialize on first use",
+                    session_id=self._session_id,
+                )
+            else:
+                logger.success("Gemini API connection pools successfully pre-warmed.")
+                publish_startup_progress(
+                    "model_ready", "Model connection is ready", session_id=self._session_id
+                )
         except Exception as e:
             logger.warning(f"Failed to pre-warm LLM connections: {e}")
             publish_startup_progress(
