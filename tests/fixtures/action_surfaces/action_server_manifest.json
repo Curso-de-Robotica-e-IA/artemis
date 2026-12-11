@@ -802,8 +802,8 @@
       "type": "object"
     }
   },
-  "drop_after_hold": {
-    "description": "Move an actively held touch to an optional 0-1000 normalized [x, y] target and release it.",
+  "release_drag_and_hold": {
+    "description": "Move an actively held drag_and_hold touch to an optional 0-1000 normalized [x, y] target and release it.",
     "inputSchema": {
       "properties": {
         "target": {
@@ -827,7 +827,7 @@
           "type": "integer"
         }
       },
-      "title": "drop_after_holdArguments",
+      "title": "release_drag_and_holdArguments",
       "type": "object"
     },
     "outputSchema": {

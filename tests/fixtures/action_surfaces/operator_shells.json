@@ -105,7 +105,7 @@
     "type": "function",
     "function": {
       "name": "swipe",
-      "description": "[ACTION] Immediate single-finger swipe (DOWN -> MOVE -> UP, NO initial press delay).\n\n\u2022 Mode 1 (pass 'direction', optional 'target'): list/page scrolling ('up' reveals below, 'down' reveals above, 'left'/'right' switch pages/tabs).\n\u2022 Mode 2 (pass 'start', 'end', 'target_description'): local immediate motion with NO press delay (already-active sliders/SeekBars, pull-to-refresh, custom scroll containers). Never mix Mode 1 and Mode 2.\n\u2022 Do NOT use for:\n  - Pinch-to-zoom or 2-finger rotation (single-touch only \u2014 use UI zoom controls like '1x'/'2x', dragging a zoom control, '+'/'-', or double-tap).\n  - Drag-and-drop or controls needing an initial press delay (if swipe fails, switch to drag_and_drop, drag_and_hold + drop_after_hold, or long_press).",
+      "description": "[ACTION] Immediate single-finger swipe (DOWN -> MOVE -> UP, NO initial press delay).\n\n\u2022 Mode 1 (pass 'direction', optional 'target'): list/page scrolling ('up' reveals below, 'down' reveals above, 'left'/'right' switch pages/tabs).\n\u2022 Mode 2 (pass 'start', 'end', 'target_description'): local immediate motion with NO press delay when NO drag_and_hold is active (already-visible sliders/SeekBars, pull-to-refresh, custom scroll containers). Never mix Mode 1 and Mode 2.\n\u2022 Do NOT use for:\n  - Moving, adjusting, or aborting while a drag_and_hold touch is active \u2014 swipe is BLOCKED while holding; call release_drag_and_hold first (or drag_and_hold to keep moving while held).\n  - Pinch-to-zoom or 2-finger rotation (single-touch only \u2014 use UI zoom controls like '1x'/'2x', dragging a zoom control, '+'/'-', or double-tap).\n  - Drag-and-drop or controls needing an initial press delay (if swipe fails, switch to drag_and_drop, drag_and_hold + release_drag_and_hold, or long_press).",
       "parameters": {
         "properties": {
           "direction": {
@@ -210,7 +210,7 @@
     "type": "function",
     "function": {
       "name": "drag_and_drop",
-      "description": "[ACTION] Press (delay hold_ms), drag from start to end, and RELEASE in 1 turn (DOWN -> DELAY -> MOVE -> UP).\n\n\u2022 Use for: moving icons/widgets, drag-and-drop, or list reordering when the final destination is ALREADY visible. Never call long_press first (hold_ms is built in).\n\u2022 Do NOT use for:\n  - Drop zones or continuous controls ('Remove'/'Uninstall', folder creation, camera zoom slider) that vanish on release \u2014 use drag_and_hold + drop_after_hold instead.\n  - Immediate scrolling/sliders (if hold_ms opens a context menu instead of moving, switch to swipe or hold_ms=0).",
+      "description": "[ACTION] Press (delay hold_ms), drag from start to end, and RELEASE in 1 turn (DOWN -> DELAY -> MOVE -> UP).\n\n\u2022 Use for: moving icons/widgets, drag-and-drop, or list reordering when the final destination is ALREADY visible. Never call long_press first (hold_ms is built in).\n\u2022 Do NOT use for:\n  - Drop zones or continuous controls ('Remove'/'Uninstall', folder creation, camera zoom slider) that vanish on release \u2014 use drag_and_hold + release_drag_and_hold instead.\n  - Immediate scrolling/sliders (if hold_ms opens a context menu instead of moving, switch to swipe or hold_ms=0).",
       "parameters": {
         "properties": {
           "start": {
@@ -276,7 +276,7 @@
     "type": "function",
     "function": {
       "name": "drag_and_hold",
-      "description": "[ACTION] Press (delay hold_ms) and drag from start to end WITHOUT releasing (DOWN -> DELAY -> MOVE; finger stays pressed across turns).\n\n\u2022 REQUIRED: ALWAYS finish by calling drop_after_hold (omit target to lock/release in place) \u2014 NEVER call click while holding. Calling drag_and_hold again continues moving from the currently held point to the new end.\n\u2022 Use for: 'Remove'/'Uninstall' zones, edge page switching, or continuous controls (camera '1x'/'2x' zoom slider) that need live visual feedback while pressed. Never call long_press first.\n\u2022 Do NOT use for: 1-turn known destinations (drag_and_drop) or immediate scrolls (swipe / hold_ms=0).",
+      "description": "[ACTION] EXCLUSIVELY for dragging an element/control and KEEPING IT PRESSED on screen across turns WITHOUT releasing (DOWN -> DELAY -> MOVE; finger stays physically held down).\n\n\u2022 MANDATORY RELEASE LOCK: Once drag_and_hold runs, the touch stays pressed and ALL other device actions (swipe, click, click_sequence, long_press, drag_and_drop, input_text, press_key, manage_app, wait_for_delay) are BLOCKED until you call release_drag_and_hold. While holding, your ONLY valid next device action is release_drag_and_hold (to release at a target or in place \u2014 required even if aborting to switch strategies) or another drag_and_hold (to continue moving the still-pressed finger to a new point).\n\u2022 Use ONLY when: you MUST drag and keep holding an element pressed on screen to inspect or adjust something that exists/updates ONLY while held (e.g. 'Remove'/'Uninstall' drop zones, edge page switching while holding an icon, or a hold-to-open camera '1x'/'2x' zoom slider). Never call long_press first.\n\u2022 Do NOT use for: 1-turn drags to an already-visible destination (use drag_and_drop), scrolling/panning or standalone sliders (use swipe), or stationary holds (use long_press).",
       "parameters": {
         "properties": {
           "start": {
@@ -338,11 +338,11 @@
       }
     }
   },
-  "drop_after_hold": {
+  "release_drag_and_hold": {
     "type": "function",
     "function": {
-      "name": "drop_after_hold",
-      "description": "[ACTION] Move an actively held drag_and_hold touch to an optional target and RELEASE the finger (MOVE -> UP).\n\n\u2022 Use ONLY after drag_and_hold, once the revealed drop zone ('Remove', 'Uninstall', folder) is visible or the held slider has reached the target value. Omit target to release in place.\n\u2022 Do NOT call after long_press, drag_and_drop, or swipe \u2014 those already released the finger and drop_after_hold will fail.",
+      "name": "release_drag_and_hold",
+      "description": "[ACTION] Mandatory closing action for drag_and_hold: optionally move the currently held touch to target, then LIFT/RELEASE the finger from the screen (MOVE -> UP).\n\n\u2022 REQUIRED after every drag_and_hold: call once the revealed drop zone ('Remove', 'Uninstall', folder) is visible, once the held control/slider reaches the desired value, OR immediately (omitting target to release in place) whenever you need to end/abort the hold before calling swipe, click, or any other action.\n\u2022 Do NOT call when no drag_and_hold is active (long_press, drag_and_drop, and swipe already release the finger and release_drag_and_hold will fail).",
       "parameters": {
         "properties": {
           "target": {
@@ -361,7 +361,7 @@
               }
             ],
             "default": null,
-            "description": "Optional drop destination: element index integer (e.g. 2) OR normalized [x, y] pair (e.g. [500, 100]). Omit to release in place at the currently held position."
+            "description": "Optional final release destination: element index integer (e.g. 2) OR normalized [x, y] pair (e.g. [500, 100]). Omit to release in place at the currently held position."
           },
           "target_description": {
             "anyOf": [
@@ -373,7 +373,7 @@
               }
             ],
             "default": null,
-            "description": "What the drop destination is, in a few words (e.g. 'Remove zone', 'Uninstall button'). REQUIRED when target is a coordinate pair; ignored for an element index or in-place release."
+            "description": "What the release destination is, in a few words (e.g. 'Remove zone', 'Uninstall button'). REQUIRED when target is a coordinate pair; ignored for an element index or in-place release."
           },
           "duration_ms": {
             "default": 400,
@@ -461,7 +461,7 @@
     "type": "function",
     "function": {
       "name": "long_press",
-      "description": "[ACTION] Press in place for duration ms, then RELEASE the finger (DOWN -> WAIT -> UP).\n\n\u2022 Use for: context menus, multi-select mode, app-icon shortcuts, or home-screen wallpaper menu.\n\u2022 Do NOT use for:\n  - Starting a drag or before drop_after_hold (long_press ALWAYS releases at the end \u2014 call drag_and_drop or drag_and_hold directly instead).\n  - Transient controls that close before the next turn (use continuous drag_and_hold + drop_after_hold from the trigger).\n  - Repeating on the same target just changing duration: stop after 1-2 attempts with no progress and switch tools.",
+      "description": "[ACTION] Press in place for duration ms, then RELEASE the finger (DOWN -> WAIT -> UP).\n\n\u2022 Use for: context menus, multi-select mode, app-icon shortcuts, or home-screen wallpaper menu.\n\u2022 Do NOT use for:\n  - Starting a drag or before release_drag_and_hold (long_press ALWAYS releases at the end \u2014 call drag_and_drop or drag_and_hold directly instead).\n  - Transient controls that close before the next turn (use continuous drag_and_hold + release_drag_and_hold from the trigger).\n  - Repeating on the same target just changing duration: stop after 1-2 attempts with no progress and switch tools.",
       "parameters": {
         "properties": {
           "target": {

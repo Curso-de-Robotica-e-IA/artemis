@@ -28,7 +28,12 @@ from artemis.data_engine.trace import (
 )
 from artemis.graph.state import State
 from artemis.graph.visibility import strict_state
-from artemis.mcp.action_specs import OPERATOR_SHELL_ORDER, operator_shell_tool
+from artemis.mcp.action_specs import (
+    HOLD_ALLOWED_DEVICE_ACTIONS,
+    OPERATOR_SHELL_ORDER,
+    active_hold_lock_message,
+    operator_shell_tool,
+)
 from artemis.llm.google import usage_from_message
 from artemis.services.llm import acomplete, get_llm, invoke_llm_with_timeout_message
 from artemis.tools.command_tool import (
@@ -807,24 +812,41 @@ class OperatorNode:
                             " a task_plan change (ledger gap this turn)."
                         )
                     action_calls_to_translate = action_calls
+                sim_hold_active = getattr(self.ctx, "drag_hold_active", False) is True
                 for tc in action_calls_to_translate:
+                    norm_tc_name = normalize_name(tc["name"])
+                    if sim_hold_active and norm_tc_name not in HOLD_ALLOWED_DEVICE_ACTIONS:
+                        validation_errors = True
+                        tool_outputs.append(
+                            ToolMessage(
+                                tool_call_id=tc["id"],
+                                name=norm_tc_name,
+                                content=active_hold_lock_message(norm_tc_name),
+                                status="error",
+                            )
+                        )
+                        continue
                     translated_actions, error = self._translate_and_validate_tool(tc, state)
                     if error:
                         validation_errors = True
                         tool_outputs.append(
                             ToolMessage(
                                 tool_call_id=tc["id"],
-                                name=normalize_name(tc["name"]),
+                                name=norm_tc_name,
                                 content=error,
                                 status="error",
                             )
                         )
                     else:
+                        if norm_tc_name == "drag_and_hold":
+                            sim_hold_active = True
+                        elif norm_tc_name == "release_drag_and_hold":
+                            sim_hold_active = False
                         actions_list.extend(translated_actions)
                         tool_outputs.append(
                             ToolMessage(
                                 tool_call_id=tc["id"],
-                                name=normalize_name(tc["name"]),
+                                name=norm_tc_name,
                                 content="Action Recorded",
                                 status="success",
                             )
@@ -1431,7 +1453,7 @@ class OperatorNode:
                 }
             ], None
 
-        elif tool_name in ("drop_after_hold", "drop"):
+        elif tool_name in ("release_drag_and_hold", "drop"):
             target = args.get("target")
             raw_dur = args.get("duration_ms", args.get("duration", 400))
             try:
@@ -1442,7 +1464,7 @@ class OperatorNode:
                 return [], f"Error: 'duration_ms' must be >= 1, got {duration_ms}."
 
             if target is None:
-                return [{"action": "drop_after_hold", "duration_ms": duration_ms}], None
+                return [{"action": "release_drag_and_hold", "duration_ms": duration_ms}], None
 
             el, err = resolve_target_element(target, args.get("target_description"))
             if err:
@@ -1453,7 +1475,7 @@ class OperatorNode:
             ]
             return [
                 {
-                    "action": "drop_after_hold",
+                    "action": "release_drag_and_hold",
                     "coordinates": el["center"],
                     COORDINATE_SPACE_KEY: COORDINATE_SPACE_PIXEL,
                     "normalized_coordinates": norm_c,

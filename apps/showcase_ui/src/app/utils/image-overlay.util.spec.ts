@@ -82,4 +82,17 @@ describe('action card details from trace records', () => {
     expect(getActionCoords(PRO_TAP_TRACE)).toContain('854');
     expect(getActionTargetText(PRO_TAP_TRACE)).toBe('YouTube');
   });
+
+  it('draws a point marker rather than a line for release_drag_and_hold', () => {
+    const overlay = document.createElement('div');
+    drawActionCoordinatesOnOverlay(fakeImage(), overlay, {
+      action: 'release_drag_and_hold',
+      normalized_coordinates: [500, 100],
+      target_description: 'Remove zone'
+    });
+    const marker = overlay.querySelector('.action-point-marker') as HTMLElement;
+    expect(marker).not.toBeNull();
+    expect(marker.style.left).toBe('50%');
+    expect(marker.style.top).toBe('10%');
+  });
 });

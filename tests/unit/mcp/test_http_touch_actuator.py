@@ -188,7 +188,7 @@ async def test_touch_routes_delegation(
             assert res_dh.normalized_coordinates == [250, 600, 250, 500]
             assert mock_underlying_actuator.action_history[-1]["action"] == "drag_and_hold"
 
-            res_drop = await actuator.drop_after_hold((500, 100), duration_ms=350)
+            res_drop = await actuator.release_drag_and_hold((500, 100), duration_ms=350)
             assert res_drop.ok
             assert "[500, 100]" in res_drop.message
             assert res_drop.normalized_coordinates == [500, 100]
@@ -204,7 +204,7 @@ async def test_touch_routes_delegation(
                 (250, 600), (250, 500), hold_ms=500, duration_ms=200
             )
             assert res_dh2.ok
-            res_drop_in_place = await actuator.drop_after_hold()
+            res_drop_in_place = await actuator.release_drag_and_hold()
             assert res_drop_in_place.ok
             assert "in place" in res_drop_in_place.message
 

@@ -86,7 +86,7 @@ _TURN_ENDING_ORDER = (
     "swipe",
     "drag_and_drop",
     "drag_and_hold",
-    "drop_after_hold",
+    "release_drag_and_hold",
     "input_text",
     "long_press",
     "press_key",

@@ -294,7 +294,7 @@ class HttpTouchActuator(AdbActuator):
             object.__setattr__(res, "duration_ms", duration_ms)
         return res
 
-    async def drop_after_hold(
+    async def release_drag_and_hold(
         self,
         target: tuple[int, int] | None = None,
         duration_ms: int = 400,
@@ -309,7 +309,7 @@ class HttpTouchActuator(AdbActuator):
         res = await self._post(
             "/drop",
             payload,
-            action="drop_after_hold",
+            action="release_drag_and_hold",
             timeout_s=effective_timeout,
         )
         if res.ok:

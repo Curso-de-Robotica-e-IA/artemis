@@ -27,7 +27,7 @@ async def test_operator_shell_tools():
         "swipe": {"direction": "up"},
         "drag_and_drop": {"start": 1, "end": [500, 200], "hold_ms": 1000, "duration_ms": 400},
         "drag_and_hold": {"start": 1, "end": [500, 400], "hold_ms": 1000, "duration_ms": 400},
-        "drop_after_hold": {
+        "release_drag_and_hold": {
             "target": [500, 100],
             "target_description": "Remove zone",
             "duration_ms": 400,

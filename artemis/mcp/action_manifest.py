@@ -81,7 +81,7 @@ OPTIONAL_ACTIONS: frozenset[str] = frozenset(
         "swipe",
         "drag_and_drop",
         "drag_and_hold",
-        "drop_after_hold",
+        "release_drag_and_hold",
         "press_key",
         "manage_app",
         "wait_for_delay",

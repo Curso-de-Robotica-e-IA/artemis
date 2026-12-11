@@ -26,6 +26,7 @@ from artemis.utils.coordinates import (
     COORDINATE_SPACE_PIXEL,
     normalize_action_dict,
     normalize_any_structure,
+    normalize_step_actions,
 )
 
 W, H = 1080, 2400
@@ -102,3 +103,21 @@ def test_normalize_any_structure_recurses_into_incident_containers():
     assert out["incident"]["action"]["coordinates"] == [500, 500]
     assert out["incident"]["kind"] == "exec_error"
     assert normalize_any_structure(out, W, H) == out
+
+
+def test_normalize_step_actions_treats_release_drag_and_hold_as_point_not_drag():
+    step = {
+        "extra_metadata": {"width": W, "height": H},
+        "action_taken": [
+            {
+                "action": "release_drag_and_hold",
+                "coordinates": [540, 240],
+                "target_bounds": [500, 200, 580, 280],
+            }
+        ],
+    }
+    out = normalize_step_actions(step)
+    act = out["action_taken"][0]
+    assert act["normalized_coordinates"] == [500, 100]
+    assert "normalized_start_coordinates" not in act
+    assert "normalized_end_coordinates" not in act

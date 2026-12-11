@@ -183,6 +183,9 @@ class ArtemisContext(DeviceClientAccessors, BaseModel):
     actuator: Any | None = None
     """Optional actuator backend override (artemis.mcp.actuators). ``None`` selects
     the default AdbActuator; installing e.g. a robot-arm backend happens here."""
+    drag_hold_active: bool = False
+    """True while a ``drag_and_hold`` touch remains pressed on screen and has not yet
+    been released via ``release_drag_and_hold``."""
 
     step_memory: Any | None = None
     """Shared :class:`~artemis.memory.step_memory.StepMemoryService` composition

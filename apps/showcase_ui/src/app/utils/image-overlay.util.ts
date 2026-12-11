@@ -222,8 +222,9 @@ export function drawActionCoordinatesOnOverlay(
       return;
     }
 
-    // Determine if this is a swipe/scroll/drag gesture
-    const isSwipeLike = actionName.includes('swipe') || actionName.includes('scroll') || actionName.includes('drag') || actionName.includes('slide');
+    // Determine if this is a swipe/scroll/drag gesture (release_drag_and_hold is a point target, not a 2-point line)
+    const isSwipeLike = actionName !== 'release_drag_and_hold'
+      && (actionName.includes('swipe') || actionName.includes('scroll') || actionName.includes('drag') || actionName.includes('slide'));
 
     // 2. Check separate start and end coordinate objects
     const normStart = extractNumbersFromCoordinateValue(act.normalized_start_coordinates || args.normalized_start_coordinates);

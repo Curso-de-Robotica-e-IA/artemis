@@ -72,7 +72,7 @@ async def test_drag_and_drop_end_to_end():
         await session.aclose()
 
 
-async def test_drag_and_hold_then_drop_after_hold_end_to_end():
+async def test_drag_and_hold_then_release_drag_and_hold_end_to_end():
     actuator = MockActuator(width=1000, height=2000)
     session = await _session_for(actuator)
     try:
@@ -82,15 +82,77 @@ async def test_drag_and_hold_then_drop_after_hold_end_to_end():
         )
         assert res_hold.ok
         assert "not released" in res_hold.message
-        res_drop = await session.call("drop_after_hold", {"target": [500, 100], "duration_ms": 400})
+        assert "release_drag_and_hold" in res_hold.message
+        assert actuator.ctx.drag_hold_active is True
+
+        res_drop = await session.call(
+            "release_drag_and_hold", {"target": [500, 100], "duration_ms": 400}
+        )
         assert res_drop.ok
-        assert res_drop.message == "Dropped at [500, 100] (normalized)."
+        assert res_drop.message == "Released held touch at [500, 100] (normalized)."
+        assert actuator.ctx.drag_hold_active is False
         assert actuator.action_history[-1] == {
             "action": "drop",
             "from": (200, 800),
             "end": (500, 200),
             "duration_ms": 400,
         }
+    finally:
+        await session.aclose()
+
+
+async def test_active_drag_and_hold_locks_other_device_actions_until_released():
+    """While drag_and_hold is active, swipe/click/wait_for_delay/etc. are blocked without auto-releasing."""
+    actuator = MockActuator(width=1000, height=2000)
+    session = await _session_for(actuator)
+    try:
+        res_hold = await session.call(
+            "drag_and_hold",
+            {"start": [200, 500], "end": [200, 400], "hold_ms": 500, "duration_ms": 200},
+        )
+        assert res_hold.ok
+        assert actuator.driver._held_position == (200, 800)
+        history_len_before_blocks = len(actuator.action_history)
+
+        for blocked_action, blocked_args in (
+            ("swipe", {"start": [500, 800], "end": [500, 200], "duration_ms": 300}),
+            ("click", {"target": [500, 500]}),
+            ("long_press", {"target": [500, 500], "duration_ms": 1000}),
+            ("drag_and_drop", {"start": [100, 100], "end": [200, 200]}),
+            ("press_key", {"key": "back"}),
+            ("wait_for_delay", {"time_in_ms": 500}),
+        ):
+            blocked = await session.call(blocked_action, blocked_args)
+            assert not blocked.ok
+            assert blocked.code.value == "INVALID_ARGS"
+            assert "release_drag_and_hold" in blocked.message
+            # Crucial: blocked action must NOT reach the driver or auto-release the hold
+            assert len(actuator.action_history) == history_len_before_blocks
+            assert actuator.driver._held_position == (200, 800)
+
+        # Observation remains allowed while held
+        b64 = await session.screenshot_b64()
+        assert isinstance(b64, str) and len(b64) > 0
+
+        # Chaining another drag_and_hold while held is allowed
+        res_cont = await session.call(
+            "drag_and_hold",
+            {"start": [200, 400], "end": [300, 350], "hold_ms": 0, "duration_ms": 200},
+        )
+        assert res_cont.ok
+        assert actuator.driver._held_position == (300, 700)
+
+        # Releasing unlocks subsequent swipe
+        res_rel = await session.call("release_drag_and_hold", {})
+        assert res_rel.ok
+        assert res_rel.message == "Released held touch in place at held position."
+        assert actuator.ctx.drag_hold_active is False
+        assert actuator.driver._held_position is None
+
+        res_swipe = await session.call(
+            "swipe", {"start": [500, 800], "end": [500, 200], "duration_ms": 300}
+        )
+        assert res_swipe.ok
     finally:
         await session.aclose()
 
@@ -121,7 +183,7 @@ async def test_partial_actuator_hides_optional_tools():
             "swipe",
             "drag_and_drop",
             "drag_and_hold",
-            "drop_after_hold",
+            "release_drag_and_hold",
             "manage_app",
             "wait_for_text",
             "open_link",
@@ -208,5 +270,21 @@ async def test_structured_content_carries_real_status():
         assert sc["code"] == "OK"
         assert sc["action"] == "click"
         assert raw.isError is False
+    finally:
+        await session.aclose()
+
+
+async def test_validator_exec_action_blocks_wait_for_delay_while_drag_hold_active():
+    from artemis.agents.validator.action_execution import exec_action
+
+    actuator = MockActuator()
+    actuator.ctx.drag_hold_active = True
+    session = await _session_for(actuator)
+    try:
+        ok, msg = await exec_action(
+            actuator.ctx, session, {"action": "wait_for_delay", "time_in_ms": 500}
+        )
+        assert ok is False
+        assert "release_drag_and_hold" in msg
     finally:
         await session.aclose()

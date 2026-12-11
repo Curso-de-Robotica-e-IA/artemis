@@ -38,8 +38,8 @@ OPERATOR_ACTION_TO_CANONICAL: dict[str, str] = {
     "drag_and_drop": "drag_and_drop",
     "drag": "drag_and_drop",
     "drag_and_hold": "drag_and_hold",
-    "drop_after_hold": "drop_after_hold",
-    "drop": "drop_after_hold",
+    "release_drag_and_hold": "release_drag_and_hold",
+    "drop": "release_drag_and_hold",
     "focus_and_input_text": "input_text",
     "focus_and_clear_text": "focus_and_clear_text",
     "erase_one_char": "erase_one_char",
@@ -155,9 +155,9 @@ def to_canonical_call(
             "duration_ms": action_item.get("duration_ms", action_item.get("duration", 400)),
         }
 
-    if verb in ("drop_after_hold", "drop"):
+    if verb in ("release_drag_and_hold", "drop"):
         pair = _norm_pair(action_item, dims)
-        return "drop_after_hold", {
+        return "release_drag_and_hold", {
             "target": [pair[0], pair[1]] if pair is not None else None,
             "duration_ms": action_item.get("duration_ms", action_item.get("duration", 400)),
         }

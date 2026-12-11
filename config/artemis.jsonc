@@ -8,11 +8,11 @@
   // ------------------------------------------------------------------------------
   "default": {
     "provider": "ollama",
-    "model": "gemma4-max:31b",
+    "model": "qwen4:35b-a3b",
     "thinking_level": "medium",
     "fallback": {
       "provider": "ollama",
-      "model": "gemma4-max:31b",
+      "model": "qwen4:35b-a3b",
       "thinking_level": "medium"
     }
   },
@@ -74,7 +74,14 @@
     // CRITICAL REQUIREMENT: Standard LLMs (including standard Gemini Flash, GPT-4o, Claude 3.7) lack sub-pixel spatial coordinate fine-tuning.
     // To achieve accurate [x, y] point and bounding box localization, this node MUST use specialized Gemini ER (Embodied Reasoning / Robotics) models:
     // e.g., "gemini-robotics-er-2-preview". Non-ER models will fail spatial coordinate detection.
-    "object_detector": {},
+    "object_detector": {
+      "provider": "ollama",
+      "model": "qwen4:35b-a3b",
+      "fallback": {
+        "provider": "ollama",
+        "model": "qwen4:35b-a3b"
+      }
+    },
 
     // 🔍 Explorer: Deep element grounding and multi-candidate visual search
     // NOTE:
@@ -88,7 +95,14 @@
     "summarizer": {},
 
     // 🔽 Hopper: Fast lightweight package name locator
-    "hopper": {},
+    "hopper": {
+      "provider": "ollama",
+      "model": "qwen4:35b-a3b",
+      "fallback": {
+        "provider": "ollama",
+        "model": "qwen4:35b-a3b"
+      }
+    },
 
     // 📝 Outputter: Synthesizes execution trace into final output report
     "outputter": {},
@@ -132,6 +146,8 @@
       // Summarizes intermediate steps in background without blocking the runner,
       // replacing images only after strictly objective, high-density summaries are ready.
       "step_summarizer": {
+        "provider": "ollama",
+        "model": "qwen4:35b-a3b",
         "enabled": true, // Whether background step summarization is active
         "prune_history_xml": true // Prune outdated heavy XML trees from historical steps
       }
@@ -180,7 +196,7 @@
     // 🌐 4.3 Shared Capabilities & Global Overrides
     // ==========================================================================
     // 🖼️ Screenshot Resolution: Maximum pixel dimension (longest side) sent to vision models (0 = original/unscaled)
-    "image_max_dim": 0,
+    "image_max_dim": 1600,
     // Shared step memory and history compression
     // Transcript ledger + layered compression for the Pro operator.
     "memory": {
@@ -196,7 +212,7 @@
         // flag). See services/token_meter.py for measured session token usage
         // and cache-hit ratios.
         "enabled": true,
-        "context_budget_tokens": 80000,
+        "context_budget_tokens": 250000,
         // Below start_ratio of the operator's own measured prompt size, closed
         // segments only prepare their summary; the original turns are kept in
         // context and replaced once occupancy reaches this ratio. Measurements
@@ -229,6 +245,8 @@
       },
       // Segment (L2) chunk compression: three-band chunks, era folding
       "chunking": {
+        "provider": "ollama",
+        "model": "qwen4:35b-a3b",
         "max_steps": 12,
         // Size/pressure closes wait until at least this many turns are
         // eligible, so heavy turns do not become one-step chunks (one capsule

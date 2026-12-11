@@ -35,7 +35,7 @@ OPERATOR_DEVICE_TOOLS = (
     "swipe",
     "drag_and_drop",
     "drag_and_hold",
-    "drop_after_hold",
+    "release_drag_and_hold",
     "press_key",
     "manage_app",
     "wait_for_delay",
@@ -135,12 +135,12 @@ def test_reduced_enums_stay_well_formed():
     )
     assert (
         "Physical device actions (`click`, `input_text`, `swipe`, `drag_and_drop`,"
-        " `drag_and_hold`, `drop_after_hold`, `press_key`, `long_press`)"
+        " `drag_and_hold`, `release_drag_and_hold`, `press_key`, `long_press`)"
         in out
     )
     assert (
         "Turn-Ending Action (`click`, `swipe`, `drag_and_drop`, `drag_and_hold`,"
-        " `drop_after_hold`, `input_text`, `long_press`, or `press_key`)"
+        " `release_drag_and_hold`, `input_text`, `long_press`, or `press_key`)"
         in out
     )
 
@@ -151,12 +151,12 @@ def test_full_set_enum_slots_render_verbatim():
     out = apply_operator_prompt_contract(template)
     assert (
         "Physical device actions (`click`, `input_text`, `swipe`, `drag_and_drop`,"
-        " `drag_and_hold`, `drop_after_hold`, `press_key`, `manage_app`, `wait_for_delay`,"
+        " `drag_and_hold`, `release_drag_and_hold`, `press_key`, `manage_app`, `wait_for_delay`,"
         " `long_press`)" in out
     )
     assert (
         "Turn-Ending Action (`click`, `swipe`, `drag_and_drop`, `drag_and_hold`,"
-        " `drop_after_hold`, `input_text`, `long_press`, `press_key`, `manage_app`,"
+        " `release_drag_and_hold`, `input_text`, `long_press`, `press_key`, `manage_app`,"
         " or `wait_for_delay`)" in out
     )
     assert "Helper/Subagent tools (`ask_explorer`, `ask_diagnoser`, `video_analyzer`)" in out
@@ -188,7 +188,7 @@ FLASH_FULL = frozenset(
         "swipe",
         "drag_and_drop",
         "drag_and_hold",
-        "drop_after_hold",
+        "release_drag_and_hold",
     }
 )
 
@@ -198,7 +198,7 @@ def test_flash_full_set_keeps_both_segments():
     assert "**App Launching**" in out
     assert "**Timed Waiting & Transitions**" in out
     assert "**Drag-and-Drop (`drag_and_drop`)**" in out
-    assert "**Drag-and-Hold then Drop (`drag_and_hold` + `drop_after_hold`)**" in out
+    assert "**Drag-and-Hold then Release (`drag_and_hold` + `release_drag_and_hold`)**" in out
     assert "**Gesture Choice & Cross-Fallback**" in out
     assert "{%" not in out
 
@@ -209,10 +209,10 @@ def test_flash_without_drag_and_drop_drops_drag_guidance():
     assert not _tool_refs(out, "drag_and_drop")
 
 
-def test_flash_without_drag_and_hold_or_drop_after_hold_drops_hold_guidance():
-    for missing in ("drag_and_hold", "drop_after_hold"):
+def test_flash_without_drag_and_hold_or_release_drag_and_hold_drops_hold_guidance():
+    for missing in ("drag_and_hold", "release_drag_and_hold"):
         out = _render_flash(FLASH_FULL - {missing})
-        assert "**Drag-and-Hold then Drop" not in out
+        assert "**Drag-and-Hold then Release" not in out
         assert not _tool_refs(out, missing)
 
 
@@ -277,10 +277,10 @@ def test_gesture_disambiguation_and_cross_fallback_cleanly_gated():
     assert "**Gesture Selection & Cross-Fallback**" in op_full
     assert "`drag_and_drop`" in op_full
     assert "`drag_and_hold`" in op_full
-    assert "`drop_after_hold`" in op_full
+    assert "`release_drag_and_hold`" in op_full
     assert "`hold_ms=0`" in op_full
 
-    for missing in ("swipe", "drag_and_drop", "drag_and_hold", "drop_after_hold", "long_press"):
+    for missing in ("swipe", "drag_and_drop", "drag_and_hold", "release_drag_and_hold", "long_press"):
         op_pruned = apply_operator_prompt_contract(
             op_template, available_tools=OPERATOR_PROMPT_TOOLSET - {missing}
         )
@@ -289,7 +289,7 @@ def test_gesture_disambiguation_and_cross_fallback_cleanly_gated():
     op_no_drag = apply_operator_prompt_contract(
         op_template,
         available_tools=OPERATOR_PROMPT_TOOLSET
-        - {"drag_and_drop", "drag_and_hold", "drop_after_hold"},
+        - {"drag_and_drop", "drag_and_hold", "release_drag_and_hold"},
     )
     assert "**Gesture Selection & Cross-Fallback**" not in op_no_drag
 
@@ -297,10 +297,10 @@ def test_gesture_disambiguation_and_cross_fallback_cleanly_gated():
     assert "**Gesture Choice & Cross-Fallback**" in flash_full
     assert "`drag_and_drop`" in flash_full
     assert "`drag_and_hold`" in flash_full
-    assert "`drop_after_hold`" in flash_full
+    assert "`release_drag_and_hold`" in flash_full
     assert "`hold_ms=0`" in flash_full
 
-    for missing in ("swipe", "drag_and_drop", "drag_and_hold", "drop_after_hold"):
+    for missing in ("swipe", "drag_and_drop", "drag_and_hold", "release_drag_and_hold"):
         flash_pruned = _render_flash((FLASH_FULL | {"long_press"}) - {missing})
         assert not _tool_refs(flash_pruned, missing), f"leaked '{missing}' in flash prompt"
 

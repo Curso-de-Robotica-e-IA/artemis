@@ -170,7 +170,7 @@ def format_action_clean(action_obj) -> str:
         dragged_str = f" {dragged}" if dragged else ""
         verb = "Dragged and held" if act_type == "drag_and_hold" else "Dragged"
         return f"{verb}{dragged_str} from {start_coords} to {end_coords}{hold_str}{duration_str}"
-    elif act_type in ("drop_after_hold", "drop"):
+    elif act_type in ("release_drag_and_hold", "drop"):
         raw_args = action_obj.get("args") if isinstance(action_obj.get("args"), dict) else {}
         duration = (
             action_obj.get("duration_ms")
@@ -186,10 +186,10 @@ def format_action_clean(action_obj) -> str:
             or raw_args.get("target") is not None
         )
         if not has_target:
-            return f"Dropped in place{duration_str}"
+            return f"Released held touch in place{duration_str}"
         label = _target_label(action_obj, fallback="")
         label_str = f" onto {label}" if label else ""
-        return f"Dropped{label_str} at {coords}{duration_str}"
+        return f"Released held touch{label_str} at {coords}{duration_str}"
     elif act_type == "press_key":
         return f"Pressed key '{keycode}'"
     elif act_type == "launch_app":
@@ -285,6 +285,7 @@ _INTENT_PREFIXES: tuple[tuple[str, str], ...] = (
     ("Swiped ", "swipe "),
     ("Dragged and held ", "drag and hold "),
     ("Dragged ", "drag "),
+    ("Released held touch ", "release held touch "),
     ("Dropped ", "drop "),
     ("Pressed key ", "press key "),
     ("Launched app ", "launch app "),
@@ -468,7 +469,7 @@ def format_tool_call_clean(
         "drag_and_drop",
         "drag",
         "drag_and_hold",
-        "drop_after_hold",
+        "release_drag_and_hold",
         "drop",
         "input_text",
         "focus_and_input_text",
@@ -589,8 +590,8 @@ def format_tool_call_clean(
                 "Error during drag: ",
                 "Error dragging: ",
                 "Error during drag and hold: ",
-                "Error during drop after hold: ",
-                "Error dropping after hold: ",
+                "Error during release drag and hold: ",
+                "Error releasing drag and hold: ",
                 "Error during drop: ",
                 "Error dropping: ",
                 "Error executing key press: ",
@@ -895,7 +896,7 @@ def _render_step_detailed(
             "drag_and_drop",
             "drag",
             "drag_and_hold",
-            "drop_after_hold",
+            "release_drag_and_hold",
             "drop",
             "input_text",
             "press_key",

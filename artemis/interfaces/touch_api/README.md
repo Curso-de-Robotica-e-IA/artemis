@@ -265,7 +265,7 @@ Executa uma sequência ordenada de toques em diferentes coordenadas normalizadas
 
 Pressiona e mantém o toque na coordenada `(nx, ny)` pelo tempo especificado em `duration_ms` e **solta o toque ao final** antes de responder (execução **síncrona**, para que o screenshot pós-ação do ARTEMIS capture o estado resultante *após* o término do pressionamento). O cliente `HttpTouchActuator` ajusta automaticamente o timeout da requisição (`max(ARTEMIS_TOUCH_API_TIMEOUT_S, duration_ms / 1000 + 10)`) para suportar pressionamentos longos sem timeout prematuro.
 
-> **Observação:** caso precise observar a tela *enquanto* o dedo permanece pressionado (antes de soltar), utilize o par `POST /drag-hold` + `POST /drop` (tools `drag_and_hold` + `drop_after_hold`).
+> **Observação:** caso precise observar a tela *enquanto* o dedo permanece pressionado (antes de soltar), utilize o par `POST /drag-hold` + `POST /drop` (tools `drag_and_hold` + `release_drag_and_hold`).
 
 - **Método:** `POST`
 - **Rota:** `/long-press`
@@ -380,7 +380,7 @@ Pressiona na coordenada inicial `(start_nx, start_ny)` durante o atraso inicial 
 
 ### 3.8. `POST /drag-hold` — Arrastar e Manter Pressionado Sem Soltar (`DragHoldRequest`, tool `drag_and_hold`)
 
-Pressiona em `(start_nx, start_ny)` pelo atraso inicial `hold_ms`, arrasta continuamente até `(end_nx, end_ny)` em `duration_ms` e **mantém o dedo/toque pressionado** (não envia `UP`). Ideal para revelar opções temporárias ou controles contínuos que só existem durante o toque ativo (como **"Remover"** / **"Desinstalar"** ou slider contínuo de zoom na câmera) antes de finalizar com `POST /drop` (tool `drop_after_hold`). Se chamado novamente enquanto já houver um toque ativo segurado, continua movendo a partir da posição atual sem enviar um novo `DOWN`.
+Pressiona em `(start_nx, start_ny)` pelo atraso inicial `hold_ms`, arrasta continuamente até `(end_nx, end_ny)` em `duration_ms` e **mantém o dedo/toque pressionado** (não envia `UP`). Ideal para revelar opções temporárias ou controles contínuos que só existem durante o toque ativo (como **"Remover"** / **"Desinstalar"** ou slider contínuo de zoom na câmera) antes de finalizar com `POST /drop` (tool `release_drag_and_hold`). Se chamado novamente enquanto já houver um toque ativo segurado, continua movendo a partir da posição atual sem enviar um novo `DOWN`.
 
 - **Método:** `POST`
 - **Rota:** `/drag-hold`
@@ -419,9 +419,9 @@ Pressiona em `(start_nx, start_ny)` pelo atraso inicial `hold_ms`, arrasta conti
 
 ---
 
-### 3.9. `POST /drop` — Mover Toque Ativo e Soltar (`DropRequest`, tool `drop_after_hold`)
+### 3.9. `POST /drop` — Mover Toque Ativo e Soltar (`DropRequest`, tool `release_drag_and_hold`)
 
-Move um toque atualmente segurado (iniciado por `POST /drag-hold`) até a coordenada final opcional `(end_nx, end_ny)` durante `duration_ms` e **libera o toque (`UP`)**. Aceita corpo vazio `{}` (ou sem `end_nx`/`end_ny`) para soltar no ponto em que já está segurando. Acionado pela tool `drop_after_hold` do agente.
+Move um toque atualmente segurado (iniciado por `POST /drag-hold`) até a coordenada final opcional `(end_nx, end_ny)` durante `duration_ms` e **libera o toque (`UP`)**. Aceita corpo vazio `{}` (ou sem `end_nx`/`end_ny`) para soltar no ponto em que já está segurando. Acionado pela tool `release_drag_and_hold` do agente.
 
 - **Método:** `POST`
 - **Rota:** `/drop`

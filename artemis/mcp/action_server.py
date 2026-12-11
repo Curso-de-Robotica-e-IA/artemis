@@ -31,6 +31,8 @@ Exceptions raised by the actuator are wrapped here with the historical
 """
 
 import asyncio
+import functools
+import inspect
 from typing import Annotated, Any
 
 from mcp.server.fastmcp import FastMCP
@@ -38,6 +40,8 @@ from mcp.types import CallToolResult, ImageContent, TextContent
 
 from artemis.mcp.action_manifest import validate_actuator
 from artemis.mcp.action_specs import (
+    HOLD_ALLOWED_DEVICE_ACTIONS,
+    active_hold_lock_message,
     exception_prefix,
     make_wire_handler,
     wire_dialects,
@@ -76,6 +80,37 @@ def build_action_server(actuator: Actuator, name: str = "artemis_actions") -> Fa
     caps = actuator.capabilities()
     mcp = FastMCP(name)
 
+    ctx = getattr(actuator, "ctx", None)
+    hold_state = {"active": getattr(ctx, "drag_hold_active", False) is True}
+
+    def _is_hold_active() -> bool:
+        return hold_state["active"] or getattr(ctx, "drag_hold_active", False) is True
+
+    def _set_hold_active(active: bool) -> None:
+        hold_state["active"] = active
+        if ctx is not None:
+            try:
+                ctx.drag_hold_active = active
+            except (AttributeError, TypeError, ValueError):
+                pass
+
+    def _hold_guard(action_name: str) -> ActionResult | None:
+        if _is_hold_active() and action_name not in HOLD_ALLOWED_DEVICE_ACTIONS:
+            return ActionResult.failure(
+                action_name,
+                active_hold_lock_message(action_name),
+                code=ActionCode.INVALID_ARGS,
+            )
+        return None
+
+    def _on_action_result(action_name: str, res: ActionResult) -> None:
+        if not res.ok:
+            return
+        if action_name == "drag_and_hold":
+            _set_hold_active(True)
+        elif action_name == "release_drag_and_hold":
+            _set_hold_active(False)
+
     # --- Device actions (registered only when implemented) ---------------------------
     # Declarations and argument conversion both come from the canonical manifest
     # (artemis/mcp/action_specs.py); this server contributes only the transport
@@ -84,7 +119,14 @@ def build_action_server(actuator: Actuator, name: str = "artemis_actions") -> Fa
     for spec in wire_dialects():
         if spec.name in caps:
             mcp.add_tool(
-                make_wire_handler(spec, actuator, _wrap, _wrap_exception),
+                make_wire_handler(
+                    spec,
+                    actuator,
+                    _wrap,
+                    _wrap_exception,
+                    guard=_hold_guard,
+                    on_result=_on_action_result,
+                ),
                 name=spec.name,
                 description=spec.wire.description,
             )
@@ -197,8 +239,28 @@ def build_action_server(actuator: Actuator, name: str = "artemis_actions") -> Fa
 
     # --- Backend extension tools -----------------------------------------------------
 
+    def _wrap_extension_handler(ext: Any) -> Any:
+        handler = ext.handler
+        if ext.name in HOLD_ALLOWED_DEVICE_ACTIONS:
+            return handler
+
+        @functools.wraps(handler)
+        async def guarded_ext(**kwargs: Any) -> Any:
+            blocked = _hold_guard(ext.name)
+            if blocked is not None:
+                return _wrap(blocked)
+            return await handler(**kwargs)
+
+        setattr(
+            guarded_ext,
+            "__signature__",
+            getattr(handler, "__signature__", None) or inspect.signature(handler),
+        )
+        guarded_ext.__annotations__ = dict(getattr(handler, "__annotations__", {}))
+        return guarded_ext
+
     for ext in actuator.extensions():
-        mcp.add_tool(ext.handler, name=ext.name, description=ext.description)
+        mcp.add_tool(_wrap_extension_handler(ext), name=ext.name, description=ext.description)
 
     logger.info(
         f"Action server '{name}' built with {len(caps)} device actions and"

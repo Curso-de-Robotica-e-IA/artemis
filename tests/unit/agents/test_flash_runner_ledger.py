@@ -684,3 +684,69 @@ def test_turn_record_reports_the_first_failure_of_a_multi_action_turn():
         ]
     )
     assert record.result()["error"] == "click rejected: coordinates out of bounds"
+
+
+@pytest.mark.asyncio
+async def test_flash_runner_rejects_report_task_status_while_drag_hold_active(mock_context):
+    """If drag_hold_active is True, report_task_status is rejected so the model releases first."""
+    mock_context.drag_hold_active = True
+    responses = [
+        AIMessage(
+            content="Task looks done, reporting.",
+            tool_calls=[
+                {
+                    "name": "report_task_status",
+                    "args": {"status": "completed", "explanation": "done"},
+                    "id": "rep_1",
+                }
+            ],
+        ),
+        AIMessage(
+            content="Releasing held touch first.",
+            tool_calls=[
+                {"name": "release_drag_and_hold", "args": {}, "id": "rel_1"},
+            ],
+        ),
+        AIMessage(
+            content="Now reporting completion.",
+            tool_calls=[
+                {
+                    "name": "report_task_status",
+                    "args": {"status": "completed", "explanation": "done"},
+                    "id": "rep_2",
+                }
+            ],
+        ),
+    ]
+
+    async def fake_execute(name, args, tc_id, state, *, index_elements=None):
+        if name == "release_drag_and_hold":
+            mock_context.drag_hold_active = False
+        return ToolExecutionResult(
+            tool_call_id=tc_id,
+            tool_name=name,
+            status="success",
+            text_summary="Released held touch in place at held position.",
+            screenshot_bytes=b"POST",
+            ui_elements_text="[1] OK",
+        )
+
+    with (
+        patch("artemis.controllers.unified_controller.get_driver"),
+        patch(
+            "artemis.agents.flash.runner.capture_screenshot_and_parse_ui",
+            AsyncMock(return_value=_INITIAL_OBSERVATION),
+        ),
+    ):
+        runner = _make_runner(mock_context, responses, max_turns=0)
+        runner.executor.execute = AsyncMock(side_effect=fake_execute)
+        result = await runner.run(State(initial_goal="Drag and release"))
+
+    assert result == {"status": "completed", "explanation": "done"}
+    assert len(runner.calls) == 3
+    turn2_msgs = runner.calls[1]["messages"]
+    err_msg = next(
+        m for m in turn2_msgs if isinstance(m, ToolMessage) and m.tool_call_id == "rep_1"
+    )
+    assert err_msg.status == "error"
+    assert "release_drag_and_hold" in err_msg.content

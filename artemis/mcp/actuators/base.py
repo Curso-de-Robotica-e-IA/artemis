@@ -98,7 +98,7 @@ class Actuator(Protocol):
         duration_ms: int = 400,
     ) -> ActionResult: ...
 
-    async def drop_after_hold(
+    async def release_drag_and_hold(
         self,
         target: tuple[int, int] | None = None,
         duration_ms: int = 400,

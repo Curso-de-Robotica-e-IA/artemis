@@ -172,7 +172,7 @@ def test_index_resolution_uses_the_live_device_resolution():
         ("swipe", {"start": [200, 600], "end": [800, 600]}, "swipe"),
         ("drag_and_drop", {"start": [200, 600], "end": [800, 600]}, "drag and drop"),
         ("drag_and_hold", {"start": [200, 600], "end": [200, 500]}, "drag and hold"),
-        ("drop_after_hold", {"target": [500, 100]}, "drop after hold"),
+        ("release_drag_and_hold", {"target": [500, 100]}, "release drag and hold"),
     ],
 )
 def test_coordinate_targets_without_description_are_refused(name, args, label):
@@ -414,7 +414,7 @@ def test_drag_and_drop_resolves_indices_and_coordinates():
         )
 
 
-def test_drag_and_hold_and_drop_after_hold_translation():
+def test_drag_and_hold_and_release_drag_and_hold_translation():
     executor = _make_executor()
     wire_name, wire_args, _, recorded = executor._translate(
         "drag_and_hold",
@@ -430,33 +430,35 @@ def test_drag_and_hold_and_drop_after_hold_translation():
     }
     assert recorded["target_text"] == "Wi-Fi"
 
-    # Drop onto coordinate target with description
+    # Release onto coordinate target with description
     drop_name, drop_args, _, drop_rec = executor._translate(
-        "drop_after_hold",
+        "release_drag_and_hold",
         {"target": [500, 90], "target_description": "Remove zone", "duration_ms": 350},
         _state(),
     )
-    assert drop_name == "drop_after_hold"
+    assert drop_name == "release_drag_and_hold"
     assert drop_args == {"target": [500, 90], "duration_ms": 350}
     assert drop_rec == {"target_description": "Remove zone"}
 
-    # Drop onto indexed element
+    # Release onto indexed element
     _, drop_idx_args, _, drop_idx_rec = executor._translate(
-        "drop_after_hold",
+        "release_drag_and_hold",
         {"target": 2},
         _indexed_state(),
     )
     assert drop_idx_args == {"target": [500, 300], "duration_ms": 400}
     assert drop_idx_rec["target_text"] == "Search settings"
 
-    # Drop in place (no target -> no description required)
-    _, drop_in_place, _, drop_in_place_rec = executor._translate("drop_after_hold", {}, _state())
+    # Release in place (no target -> no description required)
+    _, drop_in_place, _, drop_in_place_rec = executor._translate(
+        "release_drag_and_hold", {}, _state()
+    )
     assert drop_in_place == {"target": None, "duration_ms": 400}
     assert drop_in_place_rec == {}
 
     # Invalid duration_ms refused
     with pytest.raises(_ArgError, match="duration_ms"):
-        executor._translate("drop_after_hold", {"duration_ms": 0}, _state())
+        executor._translate("release_drag_and_hold", {"duration_ms": 0}, _state())
 
 
 def test_long_press_forwards_duration_spellings_and_validates():

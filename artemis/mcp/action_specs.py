@@ -74,10 +74,12 @@ __all__ = [
     "ActionSpec",
     "DeclarationDialect",
     "EXCEPTION_PREFIXES",
+    "HOLD_ALLOWED_DEVICE_ACTIONS",
     "OPERATOR_SHELL_ORDER",
     "OperatorDialect",
     "ParamSpec",
     "WireDialect",
+    "active_hold_lock_message",
     "exception_prefix",
     "make_wire_handler",
     "operator_shell_tool",
@@ -233,10 +235,10 @@ async def _wire_drag_and_hold(actuator: Any, a: dict[str, Any]) -> ActionResult:
     )
 
 
-async def _wire_drop_after_hold(actuator: Any, a: dict[str, Any]) -> ActionResult:
+async def _wire_release_drag_and_hold(actuator: Any, a: dict[str, Any]) -> ActionResult:
     target = a["target"]
     norm = (int(target[0]), int(target[1])) if target else None
-    return await actuator.drop_after_hold(norm, duration_ms=a["duration_ms"])
+    return await actuator.release_drag_and_hold(norm, duration_ms=a["duration_ms"])
 
 
 async def _wire_press_key(actuator: Any, a: dict[str, Any]) -> ActionResult:
@@ -412,10 +414,10 @@ _SPECS: tuple[ActionSpec, ...] = (
                 "• Use for: context menus, multi-select mode, app-icon shortcuts, or"
                 " home-screen wallpaper menu.\n"
                 "• Do NOT use for:\n"
-                "  - Starting a drag or before drop_after_hold (long_press ALWAYS releases"
+                "  - Starting a drag or before release_drag_and_hold (long_press ALWAYS releases"
                 " at the end — call drag_and_drop or drag_and_hold directly instead).\n"
                 "  - Transient controls that close before the next turn (use continuous"
-                " drag_and_hold + drop_after_hold from the trigger).\n"
+                " drag_and_hold + release_drag_and_hold from the trigger).\n"
                 "  - Repeating on the same target just changing duration: stop after 1-2"
                 " attempts with no progress and switch tools."
             ),
@@ -528,15 +530,20 @@ _SPECS: tuple[ActionSpec, ...] = (
                 " ('up' reveals below, 'down' reveals above, 'left'/'right' switch"
                 " pages/tabs).\n"
                 "• Mode 2 (pass 'start', 'end', 'target_description'): local immediate"
-                " motion with NO press delay (already-active sliders/SeekBars,"
-                " pull-to-refresh, custom scroll containers). Never mix Mode 1 and Mode 2.\n"
+                " motion with NO press delay when NO drag_and_hold is active"
+                " (already-visible sliders/SeekBars, pull-to-refresh, custom scroll"
+                " containers). Never mix Mode 1 and Mode 2.\n"
                 "• Do NOT use for:\n"
+                "  - Moving, adjusting, or aborting while a drag_and_hold touch is"
+                " active — swipe is BLOCKED while holding; call"
+                " release_drag_and_hold first (or drag_and_hold to keep moving while"
+                " held).\n"
                 "  - Pinch-to-zoom or 2-finger rotation (single-touch only — use UI zoom"
                 " controls like '1x'/'2x', dragging a zoom control, '+'/'-', or"
                 " double-tap).\n"
                 "  - Drag-and-drop or controls needing an initial press delay (if swipe"
-                " fails, switch to drag_and_drop, drag_and_hold + drop_after_hold, or"
-                " long_press)."
+                " fails, switch to drag_and_drop, drag_and_hold +"
+                " release_drag_and_hold, or long_press)."
             ),
             params=(
                 ParamSpec(
@@ -624,7 +631,7 @@ _SPECS: tuple[ActionSpec, ...] = (
                 "• Do NOT use for:\n"
                 "  - Drop zones or continuous controls ('Remove'/'Uninstall', folder"
                 " creation, camera zoom slider) that vanish on release — use"
-                " drag_and_hold + drop_after_hold instead.\n"
+                " drag_and_hold + release_drag_and_hold instead.\n"
                 "  - Immediate scrolling/sliders (if hold_ms opens a context menu instead"
                 " of moving, switch to swipe or hold_ms=0)."
             ),
@@ -692,18 +699,26 @@ _SPECS: tuple[ActionSpec, ...] = (
         name="drag_and_hold",
         operator=OperatorDialect(
             description=(
-                "[ACTION] Press (delay hold_ms) and drag from start to end WITHOUT"
-                " releasing (DOWN -> DELAY -> MOVE; finger stays pressed across turns).\n"
+                "[ACTION] EXCLUSIVELY for dragging an element/control and KEEPING IT"
+                " PRESSED on screen across turns WITHOUT releasing (DOWN -> DELAY ->"
+                " MOVE; finger stays physically held down).\n"
                 "\n"
-                "• REQUIRED: ALWAYS finish by calling drop_after_hold (omit target to"
-                " lock/release in place) — NEVER call click while holding. Calling"
-                " drag_and_hold again continues moving from the currently held point to"
-                " the new end.\n"
-                "• Use for: 'Remove'/'Uninstall' zones, edge page switching, or"
-                " continuous controls (camera '1x'/'2x' zoom slider) that need live"
-                " visual feedback while pressed. Never call long_press first.\n"
-                "• Do NOT use for: 1-turn known destinations (drag_and_drop) or immediate"
-                " scrolls (swipe / hold_ms=0)."
+                "• MANDATORY RELEASE LOCK: Once drag_and_hold runs, the touch stays"
+                " pressed and ALL other device actions (swipe, click, click_sequence,"
+                " long_press, drag_and_drop, input_text, press_key, manage_app,"
+                " wait_for_delay) are BLOCKED until you call release_drag_and_hold."
+                " While holding, your ONLY valid next device action is"
+                " release_drag_and_hold (to release at a target or in place — required"
+                " even if aborting to switch strategies) or another drag_and_hold (to"
+                " continue moving the still-pressed finger to a new point).\n"
+                "• Use ONLY when: you MUST drag and keep holding an element pressed on"
+                " screen to inspect or adjust something that exists/updates ONLY while"
+                " held (e.g. 'Remove'/'Uninstall' drop zones, edge page switching while"
+                " holding an icon, or a hold-to-open camera '1x'/'2x' zoom slider)."
+                " Never call long_press first.\n"
+                "• Do NOT use for: 1-turn drags to an already-visible destination (use"
+                " drag_and_drop), scrolling/panning or standalone sliders (use swipe),"
+                " or stationary holds (use long_press)."
             ),
             params=(
                 ParamSpec(
@@ -767,42 +782,48 @@ _SPECS: tuple[ActionSpec, ...] = (
         ),
     ),
     ActionSpec(
-        name="drop_after_hold",
+        name="release_drag_and_hold",
         operator=OperatorDialect(
             description=(
-                "[ACTION] Move an actively held drag_and_hold touch to an optional target"
-                " and RELEASE the finger (MOVE -> UP).\n"
+                "[ACTION] Mandatory closing action for drag_and_hold: optionally"
+                " move the currently held touch to target, then LIFT/RELEASE the"
+                " finger from the screen (MOVE -> UP).\n"
                 "\n"
-                "• Use ONLY after drag_and_hold, once the revealed drop zone ('Remove',"
-                " 'Uninstall', folder) is visible or the held slider has reached the target"
-                " value. Omit target to release in place.\n"
-                "• Do NOT call after long_press, drag_and_drop, or swipe — those already"
-                " released the finger and drop_after_hold will fail."
+                "• REQUIRED after every drag_and_hold: call once the revealed"
+                " drop zone ('Remove', 'Uninstall', folder) is visible, once the"
+                " held control/slider reaches the desired value, OR immediately"
+                " (omitting target to release in place) whenever you need to"
+                " end/abort the hold before calling swipe, click, or any other"
+                " action.\n"
+                "• Do NOT call when no drag_and_hold is active (long_press,"
+                " drag_and_drop, and swipe already release the finger and"
+                " release_drag_and_hold will fail)."
             ),
             params=(
                 ParamSpec(
                     "target",
                     IndexOrCoords | None,
-                    "Optional drop destination: element index integer (e.g. 2) OR"
-                    " normalized [x, y] pair (e.g. [500, 100]). Omit to release in place"
-                    " at the currently held position.",
+                    "Optional final release destination: element index integer"
+                    " (e.g. 2) OR normalized [x, y] pair (e.g. [500, 100]). Omit"
+                    " to release in place at the currently held position.",
                     required=False,
                     default=None,
                 ),
                 ParamSpec(
                     "target_description",
                     str | None,
-                    "What the drop destination is, in a few words (e.g. 'Remove zone',"
-                    " 'Uninstall button'). REQUIRED when target is a coordinate pair;"
-                    " ignored for an element index or in-place release.",
+                    "What the release destination is, in a few words (e.g."
+                    " 'Remove zone', 'Uninstall button'). REQUIRED when target is"
+                    " a coordinate pair; ignored for an element index or in-place"
+                    " release.",
                     required=False,
                     default=None,
                 ),
                 ParamSpec(
                     "duration_ms",
                     int,
-                    "Duration in milliseconds to move from the currently held position"
-                    " to target before releasing. Default is 400.",
+                    "Duration in milliseconds to move from the currently held"
+                    " position to target before releasing. Default is 400.",
                     required=False,
                     default=400,
                 ),
@@ -810,14 +831,14 @@ _SPECS: tuple[ActionSpec, ...] = (
         ),
         wire=WireDialect(
             description=(
-                "Move an actively held touch to an optional 0-1000 normalized [x, y]"
-                " target and release it."
+                "Move an actively held drag_and_hold touch to an optional 0-1000"
+                " normalized [x, y] target and release it."
             ),
             params=(
                 ParamSpec("target", list[int] | None, required=False, default=None),
                 ParamSpec("duration_ms", int, required=False, default=400),
             ),
-            bind=_wire_drop_after_hold,
+            bind=_wire_release_drag_and_hold,
         ),
         differences=(
             "target: the agent dialect accepts an element index, a coordinate pair, or"
@@ -968,7 +989,7 @@ OPERATOR_SHELL_ORDER: tuple[str, ...] = (
     "swipe",
     "drag_and_drop",
     "drag_and_hold",
-    "drop_after_hold",
+    "release_drag_and_hold",
     "press_key",
     "manage_app",
     "wait_for_delay",
@@ -984,12 +1005,28 @@ EXCEPTION_PREFIXES: dict[str, str] = {
     "swipe": "Error during swipe",
     "drag_and_drop": "Error during drag and drop",
     "drag_and_hold": "Error during drag and hold",
-    "drop_after_hold": "Error during drop after hold",
+    "release_drag_and_hold": "Error during release drag and hold",
     "press_key": "Error during press_key",
     "manage_app": "Error during manage_app",
     "wait_for_delay": "Error during wait_for_delay",
     "wait_for_text": "Error during wait_for_text",
 }
+
+#: Only device actions permitted while a ``drag_and_hold`` touch remains pressed.
+HOLD_ALLOWED_DEVICE_ACTIONS: frozenset[str] = frozenset(
+    {"drag_and_hold", "release_drag_and_hold"}
+)
+
+
+def active_hold_lock_message(action: str) -> str:
+    """Standard error returned when a device action is called while drag_and_hold is active."""
+    return (
+        f"{exception_prefix(action)}: Cannot execute '{action}' while a"
+        " drag_and_hold touch is still pressed on screen. You MUST call"
+        " 'release_drag_and_hold' to release the held touch (or 'drag_and_hold'"
+        " to continue moving while holding) before calling any other device"
+        " action."
+    )
 
 
 def exception_prefix(action: str) -> str:
@@ -1115,6 +1152,9 @@ def make_wire_handler(
     actuator: Any,
     wrap: Callable[[ActionResult], CallToolResult],
     wrap_exception: Callable[[str, Exception], CallToolResult],
+    *,
+    guard: Callable[[str], ActionResult | None] | None = None,
+    on_result: Callable[[str, ActionResult], None] | None = None,
 ) -> Callable[..., Awaitable[CallToolResult]]:
     """Builds the FastMCP tool function for one wire dialect.
 
@@ -1129,7 +1169,14 @@ def make_wire_handler(
 
     async def handler(**kwargs: Any) -> Any:
         try:
-            return wrap(await wire.bind(actuator, kwargs))
+            if guard is not None:
+                blocked = guard(spec.name)
+                if blocked is not None:
+                    return wrap(blocked)
+            res = await wire.bind(actuator, kwargs)
+            if on_result is not None:
+                on_result(spec.name, res)
+            return wrap(res)
         except Exception as e:  # pylint: disable=broad-exception-caught
             return wrap_exception(spec.name, e)
 

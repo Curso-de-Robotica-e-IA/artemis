@@ -76,7 +76,7 @@ AGENT_TOOL_NAMES: frozenset[str] = (
 
 #: Actions whose ``target`` is a single point: an element index or an [x, y] pair.
 _POINT_TARGET_ACTIONS: frozenset[str] = frozenset(
-    {"click", "long_press", "input_text", "drop_after_hold"}
+    {"click", "long_press", "input_text", "release_drag_and_hold"}
 )
 
 
@@ -205,11 +205,16 @@ class McpActionExecutor:
 
                 if extension:
                     raw_result = await session.call_raw(wire_name, wire_args)
-                    message = next(
-                        (b.text for b in raw_result.content if getattr(b, "type", "") == "text"),
-                        f"Extension tool '{raw_name}' completed.",
-                    )
-                    res = ActionResult.success(raw_name, message)
+                    sc = getattr(raw_result, "structuredContent", None)
+                    if isinstance(sc, dict) and sc.get("ok") is False:
+                        res = ActionResult.model_validate(sc)
+                        message = res.message
+                    else:
+                        message = next(
+                            (b.text for b in raw_result.content if getattr(b, "type", "") == "text"),
+                            f"Extension tool '{raw_name}' completed.",
+                        )
+                        res = ActionResult.success(raw_name, message)
                 else:
                     res = await session.call(wire_name, wire_args)
                     message = finalize(res) if finalize else res.message
@@ -402,8 +407,10 @@ class McpActionExecutor:
                 args, state, action_name="drag_and_hold", index_elements=index_elements
             )
 
-        if raw_name in ("drop_after_hold", "drop"):
-            return self._translate_drop(args, state, index_elements=index_elements)
+        if raw_name in ("release_drag_and_hold", "drop"):
+            return self._translate_release_drag_and_hold(
+                args, state, index_elements=index_elements
+            )
 
         if raw_name == "press_key":
             return "press_key", {"key": args.get("key", "BACK")}, None, {}
@@ -745,7 +752,7 @@ class McpActionExecutor:
             recorded,
         )
 
-    def _translate_drop(
+    def _translate_release_drag_and_hold(
         self,
         args: dict[str, Any],
         state: Any,
@@ -760,7 +767,7 @@ class McpActionExecutor:
         if raw_target is not None:
             target, recorded = self._resolve_target(
                 raw_target,
-                "drop after hold",
+                "release drag and hold",
                 args,
                 state,
                 index_elements=index_elements,
@@ -769,13 +776,13 @@ class McpActionExecutor:
         try:
             duration_ms = int(400 if raw_dur is None else raw_dur)
         except (ValueError, TypeError) as exc:
-            raise _ArgError(f"Error during drop after hold: Invalid duration_ms: {exc}") from exc
+            raise _ArgError(f"Error during release drag and hold: Invalid duration_ms: {exc}") from exc
         if duration_ms < 1:
             raise _ArgError(
-                f"Error during drop after hold: duration_ms must be >= 1, got {duration_ms}."
+                f"Error during release drag and hold: duration_ms must be >= 1, got {duration_ms}."
             )
         return (
-            "drop_after_hold",
+            "release_drag_and_hold",
             {"target": target, "duration_ms": duration_ms},
             None,
             recorded,

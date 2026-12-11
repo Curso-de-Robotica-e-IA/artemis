@@ -865,17 +865,17 @@ def test_action_intent_phrase_and_incident_line_use_intent_form():
     assert (
         format_action_intent(
             {
-                "action": "drop_after_hold",
+                "action": "release_drag_and_hold",
                 "coordinates": [500, 90],
                 "target_description": "Remove zone",
                 "duration_ms": 350,
             }
         )
-        == "drop onto 'Remove zone' (self-described) at [500, 90] over 350ms"
+        == "release held touch onto 'Remove zone' (self-described) at [500, 90] over 350ms"
     )
     assert (
-        format_action_intent({"action": "drop_after_hold", "duration_ms": 400})
-        == "drop in place over 400ms"
+        format_action_intent({"action": "release_drag_and_hold", "duration_ms": 400})
+        == "release held touch in place over 400ms"
     )
     assert (
         format_action_intent(

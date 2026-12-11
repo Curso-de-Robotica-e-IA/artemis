@@ -239,6 +239,7 @@ export const DEVICE_ACTION_TOOL_NAMES = new Set([
   'click', 'click_sequence', 'long_press', 'long_press_on', 'input', 'input_text', 
   'swipe', 'scroll', 'press_key', 'press_home', 'press_back', 'launch_app', 'manage_app', 'open_app',
   'focus_and_input_text', 'focus_and_clear_text', 'tap', 'wait_for_delay', 'wait',
+  'drag', 'drag_and_drop', 'drag_and_hold', 'release_drag_and_hold',
   'run_adb_command', 'run_short_adb_command'
 ]);
 
@@ -838,6 +839,12 @@ export function getToolIcon(tool: any): string {
       return 'keyboard';
     case 'swipe':
       return 'swipe';
+    case 'drag':
+    case 'drag_and_drop':
+    case 'drag_and_hold':
+      return 'drag_indicator';
+    case 'release_drag_and_hold':
+      return 'touch_app';
     case 'press_key':
       return 'keyboard_tab';
     case 'manage_app':
@@ -922,6 +929,10 @@ export function getToolTitle(tool: any): string {
     case 'drag':
     case 'drag_and_drop':
       return 'Dragging Screen';
+    case 'drag_and_hold':
+      return 'Dragging and Holding';
+    case 'release_drag_and_hold':
+      return 'Releasing Held Touch';
     case 'press_key':
       return 'Pressing Hardware Key';
     case 'manage_app':
@@ -1051,7 +1062,7 @@ export function getToolInputLabel(tool: any): string {
   if (name === 'wait_for_delay' || name === 'wait_delay' || name === 'delay' || name === 'wait') {
     return 'Duration';
   }
-  if (name === 'swipe' || name === 'scroll' || name === 'drag' || name === 'drag_and_drop') {
+  if (name === 'swipe' || name === 'scroll' || name === 'drag' || name === 'drag_and_drop' || name === 'drag_and_hold') {
     const args = getToolArgs(tool);
     const dir = args.direction || args.gesture || (typeof args.action === 'string' ? args.action : '');
     if (dir && isPureDirectionString(dir)) {
@@ -1078,7 +1089,7 @@ export function getToolInputText(tool: any): string {
   if (name === 'press_key') {
     return args.key || args.keycode || '';
   }
-  if (name === 'swipe' || name === 'scroll' || name === 'drag' || name === 'drag_and_drop') {
+  if (name === 'swipe' || name === 'scroll' || name === 'drag' || name === 'drag_and_drop' || name === 'drag_and_hold') {
     const dir = args.direction || args.gesture || (typeof args.action === 'string' ? args.action : '');
     if (dir && isPureDirectionString(dir)) {
       return String(dir).toUpperCase();

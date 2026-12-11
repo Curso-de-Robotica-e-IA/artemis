@@ -27,6 +27,7 @@ from artemis.context import ArtemisContext
 from artemis.graph.state import State
 from artemis.mcp.action_names import to_canonical_call
 from artemis.mcp.action_session import ActionSession
+from artemis.mcp.action_specs import active_hold_lock_message
 from third_party.mobile_use.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -77,6 +78,8 @@ async def exec_action(
     action_name = action_item.get("action")
 
     if action_name == "wait_for_delay":
+        if getattr(ctx, "drag_hold_active", False) is True:
+            return False, active_hold_lock_message("wait_for_delay")
         time_in_ms = action_item.get("time_in_ms", 0)
         logger.info(f"Validator performing wait_for_delay for {time_in_ms}ms...")
         await asyncio.sleep(time_in_ms / 1000.0)

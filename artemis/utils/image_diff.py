@@ -85,7 +85,7 @@ def check_ui_change(
             "drag_and_drop",
             "drag",
             "drag_and_hold",
-            "drop_after_hold",
+            "release_drag_and_hold",
             "drop",
         ):
             # Swipe/drag/drop expects large scale movement

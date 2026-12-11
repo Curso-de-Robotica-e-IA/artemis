@@ -417,7 +417,8 @@ def normalize_step_actions(step_dict: dict[str, Any]) -> dict[str, Any]:
         act_name = str(item.get("action") or item.get("name") or "").lower()
 
         if (
-            "swipe" in act_name or "scroll" in act_name or "drag" in act_name
+            act_name != "release_drag_and_hold"
+            and ("swipe" in act_name or "scroll" in act_name or "drag" in act_name)
         ) and "normalized_coordinates" not in item:
             kind, target, _ = parse_swipe_parameters(item)
             if kind == "coords" and isinstance(target, list) and len(target) == 4:
@@ -538,7 +539,7 @@ def normalize_step_actions(step_dict: dict[str, Any]) -> dict[str, Any]:
         "drag_and_drop",
         "drag",
         "drag_and_hold",
-        "drop_after_hold",
+        "release_drag_and_hold",
         "drop",
         "press_key",
         "object_detection",

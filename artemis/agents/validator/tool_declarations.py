@@ -248,7 +248,7 @@ DRAG_AND_DROP_TOOL = tool_declaration("drag_and_drop")
 
 DRAG_AND_HOLD_TOOL = tool_declaration("drag_and_hold")
 
-DROP_AFTER_HOLD_TOOL = tool_declaration("drop_after_hold")
+RELEASE_DRAG_AND_HOLD_TOOL = tool_declaration("release_drag_and_hold")
 
 PRESS_KEY_TOOL = tool_declaration("press_key")
 
@@ -338,7 +338,7 @@ VALIDATOR_TOOLS_DECLARATION: list[ToolDeclaration] = [
     SWIPE_TOOL,
     DRAG_AND_DROP_TOOL,
     DRAG_AND_HOLD_TOOL,
-    DROP_AFTER_HOLD_TOOL,
+    RELEASE_DRAG_AND_HOLD_TOOL,
     PRESS_KEY_TOOL,
     READ_NOTE_TOOL,
     LIST_NOTES_TOOL,

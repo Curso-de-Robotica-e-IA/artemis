@@ -8,8 +8,10 @@ import {
   getToolDisplayLabel,
   getToolIcon,
   getToolTargetText,
+  getToolTitle,
   getUniqueGenericTools,
   getVideoAnalysisView,
+  isDeviceActionTool,
   joinTargetDescriptions,
   shouldShowTool
 } from './tool-formatter.util';
@@ -371,5 +373,14 @@ describe('extractToolExtraParams', () => {
     expect(keys).not.toContain('Target Descriptions');
     expect(keys).not.toContain('Target Description');
     expect(keys).toContain('Interval Ms');
+  });
+});
+
+describe('drag_and_hold and release_drag_and_hold tool formatting', () => {
+  it('treats drag_and_hold and release_drag_and_hold as device action tools', () => {
+    expect(isDeviceActionTool({ name: 'drag_and_hold' })).toBeTrue();
+    expect(isDeviceActionTool({ name: 'release_drag_and_hold' })).toBeTrue();
+    expect(getToolTitle({ name: 'drag_and_hold' })).toBe('Dragging and Holding');
+    expect(getToolTitle({ name: 'release_drag_and_hold' })).toBe('Releasing Held Touch');
   });
 });

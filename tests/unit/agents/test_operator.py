@@ -1041,30 +1041,30 @@ async def test_drag_action_translation():
         "duration_ms": 300,
     }
 
-    # 5. drop_after_hold translation (coordinate target with description, and in-place) + canonical call
+    # 5. release_drag_and_hold translation (coordinate target with description, and in-place) + canonical call
     drop_err_actions, drop_err = node._translate_and_validate_tool(
-        {"name": "drop_after_hold", "args": {"target": [500, 90]}}, mock_state
+        {"name": "release_drag_and_hold", "args": {"target": [500, 90]}}, mock_state
     )
     assert drop_err_actions == [] and "target_description" in drop_err
 
     drop_actions, err = node._translate_and_validate_tool(
         {
-            "name": "drop_after_hold",
+            "name": "release_drag_and_hold",
             "args": {"target": [500, 90], "target_description": "Remove zone", "duration_ms": 350},
         },
         mock_state,
     )
     assert err is None
     drop_canon, drop_wire = to_canonical_call(drop_actions[0])
-    assert drop_canon == "drop_after_hold"
+    assert drop_canon == "release_drag_and_hold"
     assert drop_wire == {"target": [500, 90], "duration_ms": 350}
 
     drop_in_place, err = node._translate_and_validate_tool(
-        {"name": "drop_after_hold", "args": {}}, mock_state
+        {"name": "release_drag_and_hold", "args": {}}, mock_state
     )
     assert err is None
     assert to_canonical_call(drop_in_place[0]) == (
-        "drop_after_hold",
+        "release_drag_and_hold",
         {"target": None, "duration_ms": 400},
     )
 
@@ -1814,3 +1814,93 @@ async def test_operator_burst_limit_error_text_is_not_repeated_per_call():
     # Nothing from the rejected burst ran; turn 2's single click did.
     decisions = json.loads(node_update["structured_decisions"])
     assert len(decisions) == 1 and decisions[0]["action"] == "tap"
+
+
+@pytest.mark.asyncio
+async def test_operator_rejects_swipe_and_wait_while_drag_hold_active_and_invalid_burst():
+    """Operator bounces swipe/wait_for_delay when ctx.drag_hold_active is True and rejects
+    a [drag_and_hold, swipe] burst, while permitting [drag_and_hold, release_drag_and_hold]."""
+    from langchain_core.messages import ToolMessage
+
+    mock_ctx = MagicMock(spec=ArtemisContext)
+    mock_ctx.execution_setup = None
+    mock_ctx.data_engine = None
+    mock_ctx.drag_hold_active = True
+
+    mock_state = MagicMock()
+    mock_state.subagent_calls = []
+    mock_state.initial_goal = "Test goal"
+    mock_state.open_incident = None
+
+    turn_1 = MagicMock()
+    turn_1.tool_calls = [
+        {"name": "swipe", "args": {"direction": "up"}, "id": "call_swipe_blocked"},
+    ]
+    turn_2 = MagicMock()
+    turn_2.tool_calls = [
+        {"name": "wait_for_delay", "args": {"time_in_ms": 500}, "id": "call_wait_blocked"},
+    ]
+    turn_3 = MagicMock()
+    turn_3.tool_calls = [
+        {"name": "release_drag_and_hold", "args": {}, "id": "call_release"},
+    ]
+    mock_llm = MagicMock()
+    mock_llm.ainvoke = AsyncMock(side_effect=[turn_1, turn_2, turn_3])
+    mock_llm.bind_tools.return_value = mock_llm
+
+    with patch("artemis.agents.operator.operator.get_llm", return_value=mock_llm):
+        node = OperatorNode(mock_ctx, transcript_config=LEGACY_TRANSCRIPT)
+        node_update = await node(mock_state)
+
+    assert mock_llm.ainvoke.await_count == 3
+    msgs_t3 = mock_llm.ainvoke.call_args_list[2].args[0]
+    err_msgs = {
+        m.tool_call_id: m
+        for m in msgs_t3
+        if isinstance(m, ToolMessage) and m.tool_call_id in ("call_swipe_blocked", "call_wait_blocked")
+    }
+    assert err_msgs["call_swipe_blocked"].status == "error"
+    assert "release_drag_and_hold" in err_msgs["call_swipe_blocked"].content
+    assert err_msgs["call_wait_blocked"].status == "error"
+    assert "release_drag_and_hold" in err_msgs["call_wait_blocked"].content
+
+    decisions = json.loads(node_update["structured_decisions"])
+    assert decisions == [{"action": "release_drag_and_hold", "duration_ms": 400}]
+
+    # Also test intra-burst validation when drag_hold_active starts False
+    mock_ctx.drag_hold_active = False
+    burst_bad = MagicMock()
+    burst_bad.tool_calls = [
+        {
+            "name": "drag_and_hold",
+            "args": {"start": [200, 500], "end": [200, 400], "target_description": "item"},
+            "id": "b1",
+        },
+        {"name": "swipe", "args": {"direction": "up"}, "id": "b2"},
+    ]
+    burst_good = MagicMock()
+    burst_good.tool_calls = [
+        {
+            "name": "drag_and_hold",
+            "args": {"start": [200, 500], "end": [200, 400], "target_description": "item"},
+            "id": "g1",
+        },
+        {"name": "release_drag_and_hold", "args": {}, "id": "g2"},
+    ]
+    mock_llm2 = MagicMock()
+    mock_llm2.ainvoke = AsyncMock(side_effect=[burst_bad, burst_good])
+    mock_llm2.bind_tools.return_value = mock_llm2
+
+    with patch("artemis.agents.operator.operator.get_llm", return_value=mock_llm2):
+        node2 = OperatorNode(mock_ctx, transcript_config=LEGACY_TRANSCRIPT)
+        node2_update = await node2(mock_state)
+
+    assert mock_llm2.ainvoke.await_count == 2
+    msgs_after_bad = mock_llm2.ainvoke.call_args_list[1].args[0]
+    b2_msg = next(
+        m for m in msgs_after_bad if isinstance(m, ToolMessage) and m.tool_call_id == "b2"
+    )
+    assert b2_msg.status == "error"
+    assert "release_drag_and_hold" in b2_msg.content
+    decisions2 = json.loads(node2_update["structured_decisions"])
+    assert [d["action"] for d in decisions2] == ["drag_and_hold", "release_drag_and_hold"]

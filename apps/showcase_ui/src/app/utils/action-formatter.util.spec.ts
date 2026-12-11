@@ -3,7 +3,9 @@ import {
   getStepPostImageUrl,
   extractStepReplayFrames,
   getActionTargetText,
+  getActionTitle,
   isActionFailed,
+  isAndroidAction,
   getActionErrorMessage,
   extractActionExtraParams
 } from './action-formatter.util';
@@ -509,5 +511,14 @@ describe('extractActionExtraParams', () => {
     });
     expect(sequence.map(p => p.key)).not.toContain('Target Descriptions');
     expect(sequence.map(p => p.key)).toContain('Interval Ms');
+  });
+});
+
+describe('drag_and_hold and release_drag_and_hold formatting', () => {
+  it('recognizes drag_and_hold and release_drag_and_hold as device actions with human titles', () => {
+    expect(isAndroidAction('drag_and_hold')).toBeTrue();
+    expect(isAndroidAction('release_drag_and_hold')).toBeTrue();
+    expect(getActionTitle({ action: 'drag_and_hold' })).toBe('Dragging and Holding');
+    expect(getActionTitle({ action: 'release_drag_and_hold' })).toBe('Releasing Held Touch');
   });
 });

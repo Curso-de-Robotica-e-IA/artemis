@@ -115,9 +115,9 @@ async def test_drag_and_drop_converts_normalized_and_reports_hold_ms(actuator):
 
 
 @pytest.mark.asyncio
-async def test_drag_and_hold_then_drop_after_hold(actuator):
-    # Dropping without an active hold fails cleanly
-    res_fail = await actuator.drop_after_hold((500, 100))
+async def test_drag_and_hold_then_release_drag_and_hold(actuator):
+    # Releasing without an active hold fails cleanly
+    res_fail = await actuator.release_drag_and_hold((500, 100))
     assert not res_fail.ok
 
     # Drag and hold keeps pointer pressed
@@ -127,10 +127,10 @@ async def test_drag_and_hold_then_drop_after_hold(actuator):
     assert res_hold.normalized_coordinates == [200, 600, 200, 500]
     assert actuator.action_history[-1]["action"] == "drag_and_hold"
 
-    # Drop onto revealed target
-    res_drop = await actuator.drop_after_hold((500, 100), duration_ms=350)
+    # Release onto revealed target
+    res_drop = await actuator.release_drag_and_hold((500, 100), duration_ms=350)
     assert res_drop.ok
-    assert res_drop.message == "Dropped at [500, 100] (normalized)."
+    assert res_drop.message == "Released held touch at [500, 100] (normalized)."
     assert res_drop.normalized_coordinates == [500, 100]
     assert actuator.action_history[-1] == {
         "action": "drop",
@@ -139,12 +139,12 @@ async def test_drag_and_hold_then_drop_after_hold(actuator):
         "duration_ms": 350,
     }
 
-    # Drop in place
+    # Release in place
     res_hold2 = await actuator.drag_and_hold((200, 600), (200, 500), hold_ms=500, duration_ms=200)
     assert res_hold2.ok
-    res_drop_in_place = await actuator.drop_after_hold()
+    res_drop_in_place = await actuator.release_drag_and_hold()
     assert res_drop_in_place.ok
-    assert res_drop_in_place.message == "Dropped in place at held position."
+    assert res_drop_in_place.message == "Released held touch in place at held position."
 
 
 @pytest.mark.asyncio

@@ -572,7 +572,7 @@ def draw_action_overlay_on_image(
             "long_press",
             "long_press_on",
             "press",
-            "drop_after_hold",
+            "release_drag_and_hold",
             "drop",
         ):
             coord = (

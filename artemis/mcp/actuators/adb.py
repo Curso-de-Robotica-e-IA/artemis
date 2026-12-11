@@ -298,12 +298,13 @@ class AdbActuator:
         return ActionResult.success(
             "drag_and_hold",
             f"Dragged from [{nx1}, {ny1}] to [{nx2}, {ny2}] and holding"
-            f" (normalized, initial press {hold_ms}ms, not released).",
+            f" (normalized, initial press {hold_ms}ms, not released — next device"
+            " action MUST be release_drag_and_hold or drag_and_hold).",
             normalized_coordinates=[int(nx1), int(ny1), int(nx2), int(ny2)],
             duration_ms=duration_ms,
         )
 
-    async def drop_after_hold(
+    async def release_drag_and_hold(
         self,
         target: tuple[int, int] | None = None,
         duration_ms: int = 400,
@@ -318,18 +319,18 @@ class AdbActuator:
         err = await self.controller.drop_coords(px, py, duration=duration_ms)
         if err:
             return ActionResult.failure(
-                "drop_after_hold",
-                f"Error dropping after hold: {err}",
+                "release_drag_and_hold",
+                f"Error releasing drag and hold: {err}",
                 detail=str(err),
                 normalized_coordinates=coords,
             )
         msg = (
-            f"Dropped at [{coords[0]}, {coords[1]}] (normalized)."
+            f"Released held touch at [{coords[0]}, {coords[1]}] (normalized)."
             if coords is not None
-            else "Dropped in place at held position."
+            else "Released held touch in place at held position."
         )
         return ActionResult.success(
-            "drop_after_hold",
+            "release_drag_and_hold",
             msg,
             normalized_coordinates=coords,
             duration_ms=duration_ms,
