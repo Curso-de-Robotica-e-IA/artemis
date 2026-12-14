@@ -46,6 +46,9 @@ from artemis.controllers.unified_controller import UnifiedMobileController
 from artemis.interfaces.touch_api.aruco_crop import (
     ArucoCropConfig,
     ArucoScreenCropper,
+    ManualScreenCropConfig,
+    apply_manual_screen_crop,
+    parse_manual_screen_corners,
     resolve_aruco_dictionary,
 )
 from artemis.mcp.action_types import ActionResult
@@ -108,6 +111,8 @@ _CAMERA_ENV_DEFAULTS: dict[str, Any] = {
     "ARUCO_CROP_BOTTOM": 0.0,
     "ARUCO_CROP_LEFT": 0.0,
     "ARUCO_CROP_RIGHT": 0.0,
+    "USE_MANUAL_SCREEN_CROP": False,
+    "MANUAL_SCREEN_CORNERS": None,
 }
 _CAMERA_ENV_KEYS: tuple[str, ...] = tuple(_CAMERA_ENV_DEFAULTS.keys())
 _DOTENV_REFRESH_LOCK = threading.Lock()
@@ -674,6 +679,32 @@ def _use_aruco_crop() -> bool:
     return bool(getattr(settings, "USE_ARUCO_CROP", False))
 
 
+def _use_manual_screen_crop() -> bool:
+    """Returns whether ``GET /screenshot`` should apply manual 4-corner screen crop."""
+    _refresh_camera_env_from_dotenv()
+    raw = os.environ.get("USE_MANUAL_SCREEN_CROP")
+    if raw is not None:
+        return raw.strip().strip("\"'").lower() in ("true", "1", "yes", "on")
+    return bool(getattr(settings, "USE_MANUAL_SCREEN_CROP", False))
+
+
+def _read_optional_manual_screen_corners() -> str | None:
+    raw = os.environ.get("MANUAL_SCREEN_CORNERS")
+    if raw is not None:
+        cleaned = raw.strip().strip("\"'")
+        return cleaned or None
+    configured = getattr(settings, "MANUAL_SCREEN_CORNERS", None)
+    if configured is None:
+        return None
+    if not isinstance(configured, str):
+        raise ValueError(
+            f"Invalid MANUAL_SCREEN_CORNERS={configured!r}; "
+            "expected 'x1,y1;x2,y2;x3,y3;x4,y4' in TL,TR,BR,BL order."
+        )
+    cleaned = configured.strip().strip("\"'")
+    return cleaned or None
+
+
 def _read_env_or_setting_str(key: str, default: str) -> str:
     raw = os.environ.get(key)
     if raw is not None:
@@ -823,6 +854,24 @@ def _aruco_crop_config() -> ArucoCropConfig:
     )
 
 
+def _manual_screen_crop_config() -> ManualScreenCropConfig:
+    """Resolves validated manual 4-corner screen crop config from env and settings."""
+    _refresh_camera_env_from_dotenv()
+    raw_corners = _read_optional_manual_screen_corners()
+    if raw_corners is None:
+        raise ValueError(
+            "MANUAL_SCREEN_CORNERS is not set while USE_MANUAL_SCREEN_CROP=true. "
+            "Run scripts/calibrate_screen_corners.py to calibrate and set "
+            "MANUAL_SCREEN_CORNERS in .env."
+        )
+    corners = parse_manual_screen_corners(raw_corners)
+    return ManualScreenCropConfig(
+        corners=corners,
+        output_width=_read_env_or_setting_int("ARUCO_OUTPUT_WIDTH", 720),
+        output_height=_read_env_or_setting_int("ARUCO_OUTPUT_HEIGHT", 1600),
+    )
+
+
 def _camera_capture_backends() -> list[tuple[str, int | None]]:
     """Returns ordered OpenCV VideoCapture backends to try on the current platform."""
     if sys.platform == "win32":
@@ -884,6 +933,7 @@ def _capture_camera_frame_sync(
     aruco_config: ArucoCropConfig | None = None,
     rotation: int = 0,
     capture_config: _PhysicalCameraCaptureConfig | None = None,
+    manual_crop_config: ManualScreenCropConfig | None = None,
 ) -> tuple[bytes, tuple[int, int] | None]:
     """Captures a single frame from the physical camera and encodes it as JPEG bytes."""
     global _PERSISTENT_CAMERA_CAP, _PERSISTENT_CAMERA_INDEX, _PERSISTENT_CAMERA_BACKEND
@@ -1061,6 +1111,9 @@ def _capture_camera_frame_sync(
             camera_index=camera_index,
         )
         frame = crop_result.image
+    elif manual_crop_config is not None:
+        manual_result = apply_manual_screen_crop(frame, manual_crop_config)
+        frame = manual_result.image
 
     encoded, buffer = cv2.imencode(".jpg", frame)
     if not encoded or buffer is None:
@@ -1083,6 +1136,7 @@ async def _capture_camera_screenshot(
     aruco_config: ArucoCropConfig | None = None,
     rotation: int = 0,
     capture_config: _PhysicalCameraCaptureConfig | None = None,
+    manual_crop_config: ManualScreenCropConfig | None = None,
 ) -> tuple[bytes, tuple[int, int] | None]:
     """Captures a single JPEG frame from the physical camera without blocking the event loop."""
     timeout_s = max(15.0, (_physical_camera_drain_ms() / 1000.0) + 10.0)
@@ -1094,6 +1148,7 @@ async def _capture_camera_screenshot(
                 aruco_config,
                 rotation,
                 capture_config,
+                manual_crop_config,
             ),
             timeout=timeout_s,
         )
@@ -1232,6 +1287,14 @@ def create_touch_api_app(
                 aruco_dict = _aruco_crop_config().dict_name
             except ValueError:
                 aruco_dict = None
+        use_manual_crop = (not use_aruco and _use_manual_screen_crop()) if use_camera else False
+        manual_corners_configured = False
+        if use_manual_crop:
+            try:
+                _manual_screen_crop_config()
+                manual_corners_configured = True
+            except ValueError:
+                manual_corners_configured = False
         return JSONResponse(
             {
                 "status": "ok",
@@ -1245,6 +1308,8 @@ def create_touch_api_app(
                 "aruco_homography_cached": (
                     _ARUCO_CROPPER.has_cached_homography if use_aruco else False
                 ),
+                "manual_screen_crop_enabled": use_manual_crop,
+                "manual_screen_corners_configured": manual_corners_configured,
             }
         )
 
@@ -1296,12 +1361,19 @@ def create_touch_api_app(
                 camera_index = _physical_camera_index()
                 camera_rotation = _physical_camera_rotation()
                 capture_config = _physical_camera_capture_config()
-                aruco_config = _aruco_crop_config() if _use_aruco_crop() else None
+                use_aruco = _use_aruco_crop()
+                aruco_config = _aruco_crop_config() if use_aruco else None
+                manual_crop_config = (
+                    _manual_screen_crop_config()
+                    if (not use_aruco and _use_manual_screen_crop())
+                    else None
+                )
                 raw_bytes, dims = await _capture_camera_screenshot(
                     camera_index=camera_index,
                     aruco_config=aruco_config,
                     rotation=camera_rotation,
                     capture_config=capture_config,
+                    manual_crop_config=manual_crop_config,
                 )
             except (cv2.error, RuntimeError, OSError, ValueError, TimeoutError) as exc:
                 logger.error(f"GET /screenshot (physical camera) failed: {exc}")
@@ -1315,6 +1387,11 @@ def create_touch_api_app(
                 message = (
                     f"Captured ArUco-rectified physical camera screenshot ({width}x{height}, "
                     f"index {camera_index}{rot_suffix}, dict {aruco_config.dict_name})."
+                )
+            elif manual_crop_config is not None:
+                message = (
+                    f"Captured manually cropped physical camera screenshot ({width}x{height}, "
+                    f"index {camera_index}{rot_suffix})."
                 )
             else:
                 message = (
@@ -1561,6 +1638,11 @@ def main() -> None:
             if _use_aruco_crop():
                 cfg = _aruco_crop_config()
                 capture_desc += f", aruco={cfg.dict_name} -> {cfg.output_width}x{cfg.output_height}"
+            elif _use_manual_screen_crop():
+                manual_cfg = _manual_screen_crop_config()
+                capture_desc += (
+                    f", manual_crop -> {manual_cfg.output_width}x{manual_cfg.output_height}"
+                )
             capture_desc += ")"
         except ValueError as exc:
             capture_desc = f"physical_camera (invalid config: {exc})"

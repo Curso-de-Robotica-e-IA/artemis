@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import math
 import threading
@@ -50,6 +51,10 @@ COMMON_ARUCO_DICTS: tuple[str, ...] = (
 
 _MAX_CROP_MARGIN = 0.45
 _MIN_QUAD_AREA_PX2 = 100.0
+_MIN_NORMALIZED_CROSS = 1e-9
+
+NormalizedCorner = tuple[float, float]
+NormalizedQuad = tuple[NormalizedCorner, NormalizedCorner, NormalizedCorner, NormalizedCorner]
 
 __all__ = [
     "ArucoCropConfig",
@@ -57,10 +62,113 @@ __all__ = [
     "ArucoDetectionResult",
     "ArucoScreenCropper",
     "COMMON_ARUCO_DICTS",
+    "ManualScreenCropConfig",
+    "ManualScreenCropResult",
+    "NormalizedCorner",
+    "NormalizedQuad",
+    "apply_manual_screen_crop",
     "apply_normalized_crop",
     "detect_aruco_quad",
+    "format_manual_screen_corners",
+    "parse_manual_screen_corners",
     "resolve_aruco_dictionary",
 ]
+
+
+def _validate_normalized_quad(corners: Sequence[tuple[float, float]]) -> NormalizedQuad:
+    """Validates 4 normalized ``[0.0, 1.0]`` points forming a convex quad in TL,TR,BR,BL order."""
+    if isinstance(corners, (str, bytes)) or len(corners) != 4:
+        raise ValueError(
+            "Invalid MANUAL_SCREEN_CORNERS; expected 4 corner pairs in TL,TR,BR,BL order."
+        )
+
+    validated: list[NormalizedCorner] = []
+    for idx, pt in enumerate(corners):
+        if isinstance(pt, (str, bytes)) or not isinstance(pt, Sequence) or len(pt) != 2:
+            raise ValueError(
+                f"Invalid MANUAL_SCREEN_CORNERS corner #{idx + 1}; expected an (x, y) pair."
+            )
+        raw_x, raw_y = pt[0], pt[1]
+        if (
+            isinstance(raw_x, bool)
+            or isinstance(raw_y, bool)
+            or not isinstance(raw_x, (int, float))
+            or not isinstance(raw_y, (int, float))
+        ):
+            raise ValueError(
+                f"Invalid MANUAL_SCREEN_CORNERS corner #{idx + 1}; coordinates must be numbers."
+            )
+        x = float(raw_x)
+        y = float(raw_y)
+        if not math.isfinite(x) or not math.isfinite(y):
+            raise ValueError(
+                f"Invalid MANUAL_SCREEN_CORNERS corner #{idx + 1}; coordinates must be finite."
+            )
+        if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+            raise ValueError(
+                f"Invalid MANUAL_SCREEN_CORNERS corner #{idx + 1}=({x}, {y}); "
+                "normalized coordinates must be within [0.0, 1.0]."
+            )
+        validated.append((x, y))
+
+    for i in range(4):
+        p0 = validated[i]
+        p1 = validated[(i + 1) % 4]
+        p2 = validated[(i + 2) % 4]
+        cross = (p1[0] - p0[0]) * (p2[1] - p1[1]) - (p1[1] - p0[1]) * (p2[0] - p1[0])
+        if cross <= _MIN_NORMALIZED_CROSS:
+            raise ValueError(
+                "Invalid MANUAL_SCREEN_CORNERS; expected a non-degenerate convex quad "
+                "ordered clockwise as TL,TR,BR,BL."
+            )
+
+    return (validated[0], validated[1], validated[2], validated[3])
+
+
+def parse_manual_screen_corners(raw: str) -> NormalizedQuad:
+    """Parses ``x1,y1;x2,y2;x3,y3;x4,y4`` into validated normalized TL,TR,BR,BL corners."""
+    if not isinstance(raw, str):
+        raise ValueError(
+            f"Invalid MANUAL_SCREEN_CORNERS={raw!r}; "
+            "expected 'x1,y1;x2,y2;x3,y3;x4,y4' in TL,TR,BR,BL order."
+        )
+    cleaned = raw.strip().strip("\"'")
+    tokens = [tok.strip() for tok in cleaned.split(";")]
+    if len(tokens) != 4 or any(not tok for tok in tokens):
+        raise ValueError(
+            f"Invalid MANUAL_SCREEN_CORNERS={raw!r}; "
+            "expected 4 semicolon-separated 'x,y' pairs in TL,TR,BR,BL order."
+        )
+
+    parsed: list[NormalizedCorner] = []
+    for idx, token in enumerate(tokens):
+        parts = [p.strip() for p in token.split(",")]
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            raise ValueError(
+                f"Invalid MANUAL_SCREEN_CORNERS corner #{idx + 1} ({token!r}); "
+                "expected 'x,y' in TL,TR,BR,BL order."
+            )
+        try:
+            x = float(parts[0])
+            y = float(parts[1])
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid MANUAL_SCREEN_CORNERS corner #{idx + 1} ({token!r}); "
+                "expected numeric coordinates in [0.0, 1.0]."
+            ) from exc
+        parsed.append((x, y))
+
+    return _validate_normalized_quad(parsed)
+
+
+def format_manual_screen_corners(
+    corners: Sequence[tuple[float, float]],
+    *,
+    precision: int = 4,
+) -> str:
+    """Formats 4 normalized TL,TR,BR,BL corners as a ``MANUAL_SCREEN_CORNERS`` env string."""
+    validated = _validate_normalized_quad(corners)
+    return ";".join(f"{x:.{precision}f},{y:.{precision}f}" for x, y in validated)
 
 
 @dataclass(frozen=True)
@@ -106,6 +214,39 @@ class ArucoCropConfig:
                 f"ARUCO_CROP_LEFT + ARUCO_CROP_RIGHT must be < 1.0 "
                 f"(got {self.crop_left} + {self.crop_right})."
             )
+
+
+@dataclass(frozen=True)
+class ManualScreenCropConfig:
+    """Configuration for manual 4-corner perspective screen cropping."""
+
+    corners: NormalizedQuad
+    output_width: int = 720
+    output_height: int = 1600
+
+    def __post_init__(self) -> None:
+        validated = _validate_normalized_quad(self.corners)
+        object.__setattr__(self, "corners", validated)
+        if (
+            isinstance(self.output_width, bool)
+            or isinstance(self.output_height, bool)
+            or self.output_width <= 0
+            or self.output_height <= 0
+        ):
+            raise ValueError(
+                f"Invalid manual screen crop output size "
+                f"({self.output_width}x{self.output_height}); "
+                "width and height must be positive integers."
+            )
+
+
+@dataclass(frozen=True)
+class ManualScreenCropResult:
+    """Result of applying manual 4-corner perspective warp."""
+
+    image: np.ndarray
+    homography: np.ndarray
+    pixel_points: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -275,6 +416,66 @@ def apply_normalized_crop(image: np.ndarray, config: ArucoCropConfig) -> np.ndar
     return image[y0:y1, x0:x1].copy()
 
 
+def _build_warp_dst_points(output_width: int, output_height: int) -> np.ndarray:
+    """Builds the 4 destination corners ``(TL, TR, BR, BL)`` for perspective warping."""
+    return np.array(
+        [
+            [0.0, 0.0],
+            [float(output_width - 1), 0.0],
+            [float(output_width - 1), float(output_height - 1)],
+            [0.0, float(output_height - 1)],
+        ],
+        dtype=np.float32,
+    )
+
+
+def _warp_perspective_image(
+    frame: np.ndarray,
+    homography: np.ndarray,
+    output_width: int,
+    output_height: int,
+) -> np.ndarray:
+    """Applies perspective warp to ``(output_width, output_height)`` using linear interpolation."""
+    return cv2.warpPerspective(
+        frame,
+        homography,
+        (output_width, output_height),
+        flags=cv2.INTER_LINEAR,
+    )
+
+
+def apply_manual_screen_crop(
+    frame: np.ndarray,
+    config: ManualScreenCropConfig,
+) -> ManualScreenCropResult:
+    """Warps the manually specified normalized 4-corner screen region to rectified output."""
+    if frame.ndim < 2 or frame.shape[0] <= 0 or frame.shape[1] <= 0:
+        raise ValueError("Cannot run manual screen crop on an empty camera frame.")
+
+    frame_h, frame_w = int(frame.shape[0]), int(frame.shape[1])
+    scale_x = float(max(1, frame_w - 1))
+    scale_y = float(max(1, frame_h - 1))
+    pixel_points = np.ascontiguousarray(
+        [[nx * scale_x, ny * scale_y] for nx, ny in config.corners],
+        dtype=np.float32,
+    )
+
+    if float(cv2.contourArea(pixel_points)) <= _MIN_QUAD_AREA_PX2:
+        raise ValueError(
+            "Invalid MANUAL_SCREEN_CORNERS; selected screen area on frame "
+            f"{frame_w}x{frame_h} is too small."
+        )
+
+    dst_pts = _build_warp_dst_points(config.output_width, config.output_height)
+    homography = cv2.getPerspectiveTransform(pixel_points, dst_pts)
+    warped = _warp_perspective_image(frame, homography, config.output_width, config.output_height)
+    return ManualScreenCropResult(
+        image=warped,
+        homography=homography,
+        pixel_points=pixel_points,
+    )
+
+
 class ArucoScreenCropper:
     """Thread-safe perspective rectifier and cropper with cached homography fallback."""
 
@@ -320,15 +521,7 @@ class ArucoScreenCropper:
         used_cached = False
 
         if detection.ordered_points is not None:
-            dst_pts = np.array(
-                [
-                    [0.0, 0.0],
-                    [float(config.output_width - 1), 0.0],
-                    [float(config.output_width - 1), float(config.output_height - 1)],
-                    [0.0, float(config.output_height - 1)],
-                ],
-                dtype=np.float32,
-            )
+            dst_pts = _build_warp_dst_points(config.output_width, config.output_height)
             homography = cv2.getPerspectiveTransform(detection.ordered_points, dst_pts)
             with self._lock:
                 self._cache_key = cache_key
@@ -354,11 +547,11 @@ class ArucoScreenCropper:
                 f"dict={config.dict_name}); reusing cached homography matrix."
             )
 
-        warped = cv2.warpPerspective(
+        warped = _warp_perspective_image(
             frame,
             homography,
-            (config.output_width, config.output_height),
-            flags=cv2.INTER_LINEAR,
+            config.output_width,
+            config.output_height,
         )
         cropped = apply_normalized_crop(warped, config)
         return ArucoCropResult(

@@ -14,6 +14,7 @@
 
 """Application settings and environment variable configuration management."""
 
+import math
 import os
 from pathlib import Path
 
@@ -119,6 +120,57 @@ def is_placeholder_key(val: str | SecretStr | None) -> bool:
 
 
 VALID_PHYSICAL_CAMERA_ROTATIONS: tuple[int, ...] = (0, 90, 180, 270)
+_MIN_MANUAL_CORNERS_CROSS = 1e-9
+
+
+def _validate_manual_screen_corners_str(cleaned: str) -> str:
+    """Validates a non-empty normalized 4-corner string in ``TL,TR,BR,BL`` order."""
+    tokens = [tok.strip() for tok in cleaned.split(";")]
+    if len(tokens) != 4 or any(not tok for tok in tokens):
+        raise ValueError(
+            f"Invalid MANUAL_SCREEN_CORNERS={cleaned!r}; "
+            "expected 4 semicolon-separated 'x,y' pairs in TL,TR,BR,BL order."
+        )
+
+    pts: list[tuple[float, float]] = []
+    for idx, token in enumerate(tokens):
+        parts = [p.strip() for p in token.split(",")]
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            raise ValueError(
+                f"Invalid MANUAL_SCREEN_CORNERS corner #{idx + 1} ({token!r}); "
+                "expected 'x,y' in TL,TR,BR,BL order."
+            )
+        try:
+            x = float(parts[0])
+            y = float(parts[1])
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid MANUAL_SCREEN_CORNERS corner #{idx + 1} ({token!r}); "
+                "expected numeric coordinates in [0.0, 1.0]."
+            ) from exc
+        if not math.isfinite(x) or not math.isfinite(y):
+            raise ValueError(
+                f"Invalid MANUAL_SCREEN_CORNERS corner #{idx + 1}; coordinates must be finite."
+            )
+        if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+            raise ValueError(
+                f"Invalid MANUAL_SCREEN_CORNERS corner #{idx + 1}=({x}, {y}); "
+                "normalized coordinates must be within [0.0, 1.0]."
+            )
+        pts.append((x, y))
+
+    for i in range(4):
+        p0 = pts[i]
+        p1 = pts[(i + 1) % 4]
+        p2 = pts[(i + 2) % 4]
+        cross = (p1[0] - p0[0]) * (p2[1] - p1[1]) - (p1[1] - p0[1]) * (p2[0] - p1[0])
+        if cross <= _MIN_MANUAL_CORNERS_CROSS:
+            raise ValueError(
+                "Invalid MANUAL_SCREEN_CORNERS; expected a non-degenerate convex quad "
+                "ordered clockwise as TL,TR,BR,BL."
+            )
+
+    return cleaned
 
 
 class Settings(BaseSettings):
@@ -440,6 +492,47 @@ class Settings(BaseSettings):
         if not cleaned:
             return 0.0
         return float(cleaned)
+
+    USE_MANUAL_SCREEN_CROP: bool = Field(
+        default=False,
+        description=(
+            "If True and USE_ARUCO_CROP=false, physical camera screenshots warp the rotated "
+            "frame using the 4 normalized MANUAL_SCREEN_CORNERS into "
+            "ARUCO_OUTPUT_WIDTH x ARUCO_OUTPUT_HEIGHT."
+        ),
+    )
+
+    @field_validator("USE_MANUAL_SCREEN_CROP", mode="before")
+    @classmethod
+    def _parse_use_manual_screen_crop(cls, v: object) -> bool:
+        if isinstance(v, bool):
+            return v
+        if v is None:
+            return False
+        return str(v).strip().strip("\"'").lower() in ("true", "1", "yes", "on")
+
+    MANUAL_SCREEN_CORNERS: str | None = Field(
+        default=None,
+        description=(
+            "Optional 4 normalized (0..1) screen corners in TL,TR,BR,BL order after "
+            "PHYSICAL_CAMERA_ROTATION, formatted as 'x1,y1;x2,y2;x3,y3;x4,y4'."
+        ),
+    )
+
+    @field_validator("MANUAL_SCREEN_CORNERS", mode="before")
+    @classmethod
+    def _parse_manual_screen_corners(cls, v: object) -> str | None:
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            raise ValueError(
+                f"Invalid MANUAL_SCREEN_CORNERS={v!r}; "
+                "expected 'x1,y1;x2,y2;x3,y3;x4,y4' in TL,TR,BR,BL order."
+            )
+        cleaned = v.strip().strip("\"'")
+        if not cleaned:
+            return None
+        return _validate_manual_screen_corners_str(cleaned)
 
     RFNIT_PURE_VISUAL_INPUT: bool | None = Field(
         default=None,
