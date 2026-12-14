@@ -41,8 +41,8 @@ def test_top_level_exports():
     assert StreamEventType.THOUGHT == "thought"
     task = Task(goal="Open Settings", profile="flash", device_serial="emulator-5554")
     assert task.device_id == "emulator-5554"
-    res = TaskResult(trace_id="t-1", status="completed", turns=3, output="done")
-    assert res.trace_id == "t-1"
+    res = TaskResult(task_id="t-1", status="completed", turns=3, output="done")
+    assert res.task_id == "t-1"
     ev = StreamEvent(event_type=StreamEventType.ACTION, step_number=1, payload={"action": "tap"})
     assert ev.step_number == 1
 
@@ -89,6 +89,7 @@ def test_artemis_runner_timeout_configurations(monkeypatch):
     monkeypatch.setenv("ARTEMIS_TASK_TIMEOUT", "1200")
     # Reload settings default or pass unset
     from artemis.runner import _parse_runner_timeout
+
     assert _parse_runner_timeout(1200) == 1200.0
     assert _parse_runner_timeout("unlimited") is None
     assert _parse_runner_timeout("0") is None

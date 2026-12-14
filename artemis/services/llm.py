@@ -41,6 +41,7 @@ from artemis.config import (
     get_default_llm_config,
     settings,
 )
+from artemis.config.settings import is_placeholder_key
 from artemis.context import ArtemisContext
 from artemis.data_engine.trace import CURRENT_TRACE_ID, DataEngineCallbackHandler
 from artemis.llm.google import is_google_chat_model, is_google_provider
@@ -927,6 +928,13 @@ def _resolve_provider_credentials(
             if settings.OPENAI_API_KEY
             else os.environ.get("OPENAI_API_KEY")
         )
+
+    if provider_val in ("ollama", "vllm", "custom"):
+        if not api_key_val or is_placeholder_key(api_key_val):
+            api_key_val = "EMPTY"
+    elif api_key_val and is_placeholder_key(api_key_val):
+        api_key_val = None
+
     return api_base_val, api_key_val
 
 

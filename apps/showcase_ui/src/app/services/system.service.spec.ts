@@ -176,7 +176,8 @@ describe('SystemService readiness polling', () => {
 
     const request = http.expectOne(req =>
       req.url === '/api/system/custom-models' &&
-      req.params.get('base_url') === 'http://192.168.155.5:11434/v1'
+      req.method === 'POST' &&
+      req.body?.base_url === 'http://192.168.155.5:11434/v1'
     );
     request.flush({
       base_url: 'http://192.168.155.5:11434/v1',
@@ -234,8 +235,9 @@ describe('SystemService readiness polling', () => {
 
     const request = http.expectOne(req =>
       req.url === '/api/system/custom-models' &&
-      req.params.get('provider') === 'google' &&
-      !req.params.has('base_url')
+      req.method === 'POST' &&
+      req.body?.provider === 'google' &&
+      !req.body?.base_url
     );
     request.flush({
       provider: 'google',

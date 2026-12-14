@@ -40,3 +40,12 @@ def test_bundled_resource_accessors_require_complete_assets(tmp_path, monkeypatc
     assert resources.get_bundled_config_path("artemis.jsonc") == (config_dir / "artemis.jsonc")
     assert resources.get_bundled_config_path("missing.jsonc") is None
     assert resources.get_bundled_showcase_dist() is None
+    assert resources.get_bundled_helper_dir() is None
+
+    helper_dir = resource_root / "accessibility_helper"
+    helper_dir.mkdir(parents=True)
+    (helper_dir / "ArtemisAccessibilityHelper.apk").write_bytes(b"apk")
+    assert resources.get_bundled_helper_dir() is None
+
+    (helper_dir / "helper_manifest.json").write_text("{}", encoding="utf-8")
+    assert resources.get_bundled_helper_dir() == helper_dir

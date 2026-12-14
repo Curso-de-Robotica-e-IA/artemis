@@ -745,18 +745,20 @@ export class SystemService {
 
   /**
    * Fetch available models for the given provider or OpenAI-compatible base URL.
+   * Uses POST with a JSON payload to prevent reverse proxies and WAFs from blocking
+   * http(s):// URLs in query strings.
    */
   public fetchCustomModels(baseUrl?: string, provider?: string): Observable<CustomModelsResponse> {
-    let params = new HttpParams();
     const cleaned = (baseUrl || '').trim();
     const cleanedProvider = (provider || '').trim().toLowerCase();
+    const payload: { base_url?: string; provider?: string } = {};
     if (cleaned) {
-      params = params.set('base_url', cleaned);
+      payload.base_url = cleaned;
     }
     if (cleanedProvider) {
-      params = params.set('provider', cleanedProvider);
+      payload.provider = cleanedProvider;
     }
-    return this.http.get<CustomModelsResponse>('/api/system/custom-models', { params }).pipe(
+    return this.http.post<CustomModelsResponse>('/api/system/custom-models', payload).pipe(
       tap({
         next: (data) => {
           this.customModels.set(data.models || []);

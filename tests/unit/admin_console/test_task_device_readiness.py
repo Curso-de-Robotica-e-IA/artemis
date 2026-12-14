@@ -27,6 +27,11 @@ from artemis.core.diagnostics.schema import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _bypass_gpu_queue_check(monkeypatch):
+    monkeypatch.setattr(tasks, "ensure_gpu_queue_available", AsyncMock(return_value=None))
+
+
 @pytest.mark.asyncio
 async def test_run_task_rejects_locked_device(monkeypatch):
     locked_probe = ProbeResult(

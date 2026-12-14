@@ -20,6 +20,7 @@ Recording session types and the session registry live in
 
 import asyncio
 import importlib.util
+import functools
 import json
 from pathlib import Path
 import re
@@ -45,34 +46,79 @@ SCRCPY_STARTUP_TIMEOUT_SECONDS = 6.0
 TIMELINE_GAP_EPSILON_SECONDS = 0.05
 
 
+@functools.lru_cache(maxsize=8)
+def get_scrcpy_version(scrcpy_executable: str = "scrcpy") -> tuple[int, int]:
+    """Detect the installed scrcpy version tuple (major, minor).
+
+    Returns (2, 0) as default if detection fails.
+    """
+    try:
+        res = subprocess.run(
+            [scrcpy_executable, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            check=False,
+        )
+        match = re.search(r"scrcpy\s+v?(\d+)\.(\d+)", res.stdout or res.stderr)
+        if match:
+            return int(match.group(1)), int(match.group(2))
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        logger.debug(f"Failed to detect scrcpy version for {scrcpy_executable}: {e}")
+    return 2, 0
+
+
 def build_scrcpy_record_command(
     scrcpy_executable: str,
     device_id: str,
     output_path: Path,
     video_bit_rate: str = "2M",
     lock_capture_orientation: bool = True,
+    scrcpy_version: tuple[int, int] | None = None,
 ) -> list[str]:
     """Build the shared scrcpy command used by all recording paths.
 
+    Adapts command-line flags based on scrcpy major version (1.x vs 2.x+).
     Each recording segment locks the orientation present when scrcpy starts.
     The recording supervisor starts a new segment when Android rotates, so a
     segment never contains multiple coded sizes while still displaying the app
     in its natural orientation.
     """
-    command = [
-        scrcpy_executable,
-        "--serial",
-        device_id,
-        "--no-window",
-        "--record",
-        str(output_path),
-        "--record-format",
-        "mkv",
-        "--video-bit-rate",
-        video_bit_rate,
-    ]
-    if lock_capture_orientation:
-        command.append("--capture-orientation=@")
+    if scrcpy_version is None:
+        scrcpy_version = get_scrcpy_version(scrcpy_executable)
+
+    major = scrcpy_version[0]
+    if major >= 2:
+        command = [
+            scrcpy_executable,
+            "--serial",
+            device_id,
+            "--no-window",
+            "--record",
+            str(output_path),
+            "--record-format",
+            "mkv",
+            "--video-bit-rate",
+            video_bit_rate,
+        ]
+        if lock_capture_orientation:
+            command.append("--capture-orientation=@")
+    else:
+        # Legacy scrcpy 1.x flag compatibility
+        command = [
+            scrcpy_executable,
+            "--serial",
+            device_id,
+            "--no-display",
+            "--record",
+            str(output_path),
+            "--record-format",
+            "mkv",
+            "--bit-rate",
+            video_bit_rate,
+        ]
+        if lock_capture_orientation:
+            command.append("--lock-video-orientation")
     return command
 
 

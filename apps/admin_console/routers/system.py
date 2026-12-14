@@ -56,12 +56,20 @@ def _require_local_admin_request(request: Request) -> None:
                 ),
             )
 
+    if os.getenv("ARTEMIS_DISABLE_ORIGIN_GUARD", "").lower() in {"1", "true", "yes"}:
+        return
+
     origin = request.headers.get("origin")
     host = request.headers.get("host")
     if not origin or not host:
         return
-    origin_host = urlsplit(origin).netloc.lower()
-    if origin_host != host.lower():
+
+    try:
+        from apps.admin_console.core.security import origin_is_allowed
+    except ImportError:
+        from admin_console.core.security import origin_is_allowed
+
+    if not origin_is_allowed(origin, host):
         raise HTTPException(
             status_code=403,
             detail="ADB server settings can only be changed from the Artemis console.",
@@ -594,6 +602,19 @@ class UpdateImageResolutionRequest(BaseModel):
         return parsed
 
 
+class CustomModelsQueryRequest(BaseModel):
+    """Payload to query available models for a provider or custom OpenAI/Ollama endpoint."""
+
+    base_url: str | None = Field(
+        default=None,
+        description="Optional custom OpenAI/Ollama base URL (e.g. http://192.168.27.237:11434/v1)",
+    )
+    provider: str | None = Field(
+        default=None,
+        description="Optional provider identifier (e.g. ollama, openai, google, anthropic)",
+    )
+
+
 @router.get("/custom-models")
 async def list_custom_endpoint_models(
     request: Request,
@@ -616,6 +637,17 @@ async def list_custom_endpoint_models(
         raise HTTPException(status_code=504, detail=str(exc)) from exc
     except ConnectionError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.post("/custom-models")
+async def list_custom_endpoint_models_payload(
+    request: Request,
+    payload: CustomModelsQueryRequest | None = None,
+):
+    """Fetch available models via POST body to avoid passing base_url in query parameters."""
+    base_url = payload.base_url if payload else None
+    provider = payload.provider if payload else None
+    return await list_custom_endpoint_models(request=request, base_url=base_url, provider=provider)
 
 
 @router.post("/model-config/default")

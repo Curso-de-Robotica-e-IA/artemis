@@ -46,8 +46,31 @@ for _p in (str(_workspace_root), str(_apps_dir), str(_admin_console_dir), str(_c
         sys.path.insert(0, _p)
 
 from fastapi import FastAPI
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
+import re
+from typing import Any
 import uvicorn
+
+# Fix upstream FastAPI 0.162+ telemetry bug where opentelemetry get_logger is called with positional args
+try:
+    import opentelemetry._logs as _otel_logs
+
+    _orig_otel_get_logger = _otel_logs.get_logger
+
+    def _compatible_otel_get_logger(name: str, *args: Any, **kwargs: Any) -> Any:
+        if args:
+            if len(args) >= 1 and "version" not in kwargs:
+                kwargs["version"] = args[0]
+            if len(args) >= 2 and "logger_provider" not in kwargs:
+                kwargs["logger_provider"] = args[1]
+            if len(args) >= 3 and "schema_url" not in kwargs:
+                kwargs["schema_url"] = args[2]
+            return _orig_otel_get_logger(name, **kwargs)
+        return _orig_otel_get_logger(name, *args, **kwargs)
+
+    _otel_logs.get_logger = _compatible_otel_get_logger
+except (ImportError, AttributeError):
+    pass
 
 from artemis.runtime import (
     DeviceExecutionLock,
@@ -105,7 +128,18 @@ async def _lifespan(_app: "FastAPI"):
 
 
 # Initialize FastAPI application
-app = FastAPI(title="Artemis Admin & Trace Console", lifespan=_lifespan)
+_fastapi_kwargs: dict[str, Any] = {
+    "title": "Artemis Admin & Trace Console",
+    "lifespan": _lifespan,
+}
+try:
+    import fastapi.telemetry._asgi  # noqa: F401
+
+    _fastapi_kwargs["telemetry"] = {"logs": False}
+except (ImportError, AttributeError):
+    pass
+
+app = FastAPI(**_fastapi_kwargs)
 LIFECYCLE_TOKEN = os.environ.get("ARTEMIS_LIFECYCLE_TOKEN") or secrets.token_urlsafe(32)
 app.state.lifecycle_token = LIFECYCLE_TOKEN
 
@@ -113,6 +147,64 @@ app.state.lifecycle_token = LIFECYCLE_TOKEN
 # exist at all; the boundary middleware rejects cross-origin browser traffic
 # and unrecognized Host headers (DNS rebinding) instead.
 app.add_middleware(SameOriginBoundaryMiddleware)
+
+
+class SubPathMiddleware:
+    """Handle custom subpath deployments (e.g. ARTEMIS_ROOT_PATH=/lpx-auto/artemis).
+
+    1. If the request path exactly matches root_path without trailing slash, redirect to root_path + '/'.
+    2. If the request path starts with root_path + '/', strip the prefix for internal routing and set root_path in ASGI scope.
+    3. If the request path already has the prefix stripped by a reverse proxy, ensure root_path is set in ASGI scope.
+    """
+
+    def __init__(self, app: FastAPI, root_path: str | None = None) -> None:
+        self.app = app
+        self._root_path = root_path
+
+    @property
+    def root_path(self) -> str:
+        if self._root_path is not None:
+            return self._root_path.strip().rstrip("/")
+        return os.environ.get("ARTEMIS_ROOT_PATH", "").strip().rstrip("/")
+
+    async def __call__(self, scope, receive, send) -> None:
+        root_path = self.root_path
+        if not root_path or scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        # If client requested exactly "/lpx-auto/artemis", redirect to "/lpx-auto/artemis/"
+        # so relative assets (e.g. "polyfills-xxx.js") resolve properly relative to base href.
+        if path == root_path:
+            redirect_to = f"{root_path}/"
+            query_string = scope.get("query_string", b"")
+            if query_string:
+                redirect_to = f"{redirect_to}?{query_string.decode('latin-1')}"
+
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 307,
+                    "headers": [
+                        (b"location", redirect_to.encode("latin-1")),
+                        (b"content-length", b"0"),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": b""})
+            return
+
+        if path.startswith(f"{root_path}/"):
+            scope["path"] = path[len(root_path) :]
+            scope["root_path"] = root_path
+        elif not scope.get("root_path"):
+            scope["root_path"] = root_path
+
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(SubPathMiddleware)
 
 
 async def _run_startup_trace_maintenance() -> None:
@@ -273,6 +365,94 @@ def _resolve_static_file(root: Path, relative_path: str) -> Path | None:
     return None
 
 
+_rewritten_js_cache: dict[tuple[Path, str], bytes] = {}
+
+
+def _get_rewritten_js(file_path: Path, root_path: str) -> bytes:
+    """Prepend root_path to hardcoded API/media paths inside frontend JS bundles."""
+    clean_root = root_path.strip().rstrip("/")
+    cache_key = (file_path, clean_root)
+    if cache_key in _rewritten_js_cache:
+        return _rewritten_js_cache[cache_key]
+
+    raw_text = file_path.read_text(encoding="utf-8")
+    if clean_root:
+        targets = [
+            ('"/api/', f'"{clean_root}/api/'),
+            ("'/api/", f"'{clean_root}/api/"),
+            ("`/api/", f"`{clean_root}/api/"),
+            ('"/images/', f'"{clean_root}/images/'),
+            ("'/images/", f"'{clean_root}/images/"),
+            ("`/images/", f"`{clean_root}/images/"),
+            ('"/videos/', f'"{clean_root}/videos/'),
+            ("'/videos/", f"'{clean_root}/videos/"),
+            ("`/videos/", f"`{clean_root}/videos/"),
+            ('"/local_file', f'"{clean_root}/local_file'),
+            ("'/local_file", f"'{clean_root}/local_file"),
+            ("`/local_file", f"`{clean_root}/local_file"),
+        ]
+        for old, new in targets:
+            raw_text = raw_text.replace(old, new)
+
+    encoded = raw_text.encode("utf-8")
+    _rewritten_js_cache[cache_key] = encoded
+    return encoded
+
+
+def _rewrite_html(html_text: str, root_path: str) -> str:
+    """Adjust <base href> and root-relative links in HTML for subpath deployments."""
+    clean_root = "/" + root_path.strip().strip("/")
+    if clean_root == "/":
+        return html_text
+
+    # Ensure trailing slash on base href for correct relative asset resolution
+    html_text = re.sub(
+        r'<base\s+href=[\'"][^\'"]*[\'"]\s*/?>',
+        f'<base href="{clean_root}/">',
+        html_text,
+        count=1,
+    )
+    # Rewrite logo and favicon links
+    html_text = html_text.replace('href="/logo', f'href="{clean_root}/logo')
+    html_text = html_text.replace('href="/favicon', f'href="{clean_root}/favicon')
+    # Rewrite inline API / asset paths (for admin debug console)
+    for old, new in (
+        ('"/api/', f'"{clean_root}/api/'),
+        ("'/api/", f"'{clean_root}/api/"),
+        ("`/api/", f"`{clean_root}/api/"),
+        ('"/images/', f'"{clean_root}/images/'),
+        ("'/images/", f"'{clean_root}/images/"),
+        ("`/images/", f"`{clean_root}/images/"),
+        ('"/videos/', f'"{clean_root}/videos/'),
+        ("'/videos/", f"'{clean_root}/videos/"),
+        ("`/videos/", f"`{clean_root}/videos/"),
+        ('"/local_file', f'"{clean_root}/local_file'),
+        ("'/local_file", f"'{clean_root}/local_file"),
+        ("`/local_file", f"`{clean_root}/local_file"),
+    ):
+        html_text = html_text.replace(old, new)
+
+    # Explicitly rewrite script and style references as well for resilience
+    # against browsers or proxies with trailing-slash resolution issues:
+    for old_tag, new_tag in (
+        ('src="polyfills', f'src="{clean_root}/polyfills'),
+        ("src='polyfills", f"src='{clean_root}/polyfills"),
+        ('src="/polyfills', f'src="{clean_root}/polyfills'),
+        ("src='/polyfills", f"src='{clean_root}/polyfills"),
+        ('src="main', f'src="{clean_root}/main'),
+        ("src='main", f"src='{clean_root}/main"),
+        ('src="/main', f'src="{clean_root}/main'),
+        ("src='/main", f"src='{clean_root}/main"),
+        ('href="styles', f'href="{clean_root}/styles'),
+        ("href='styles", f"href='{clean_root}/styles"),
+        ('href="/styles', f'href="{clean_root}/styles'),
+        ("href='/styles", f"href='{clean_root}/styles"),
+    ):
+        html_text = html_text.replace(old_tag, new_tag)
+
+    return html_text
+
+
 @app.get("/", include_in_schema=False)
 async def serve_showcase_root():
     """Explicitly serve the Showcase UI at the root path by default."""
@@ -296,6 +476,13 @@ async def serve_showcase_spa(full_path: str):
         raise HTTPException(status_code=404, detail="Endpoint not found")
 
     clean_path = full_path.strip("/")
+    root_path = os.environ.get("ARTEMIS_ROOT_PATH", "").strip().rstrip("/")
+
+    _no_cache_headers = {
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        "Pragma": "no-cache",
+        "Expires": "0",
+    }
 
     # Admin / Debug Console routes
     if (
@@ -305,7 +492,10 @@ async def serve_showcase_spa(full_path: str):
     ):
         admin_index = _admin_console_dir / "index.html"
         if admin_index.exists():
-            return HTMLResponse(admin_index.read_text(encoding="utf-8"))
+            return HTMLResponse(
+                _rewrite_html(admin_index.read_text(encoding="utf-8"), root_path),
+                headers=_no_cache_headers,
+            )
 
     showcase_dist = _get_showcase_dist()
 
@@ -315,6 +505,13 @@ async def serve_showcase_spa(full_path: str):
     if clean_path:
         target_file = _resolve_static_file(showcase_dist, clean_path)
         if target_file is not None:
+            if root_path and target_file.suffix == ".js":
+                rewritten = _get_rewritten_js(target_file, root_path)
+                return Response(
+                    content=rewritten,
+                    media_type="application/javascript",
+                    headers={"content-length": str(len(rewritten))},
+                )
             return FileResponse(target_file)
 
         # Fallback for icons/logos if showcase UI hasn't been built yet
@@ -326,17 +523,21 @@ async def serve_showcase_spa(full_path: str):
     # Serve Showcase UI Angular SPA index.html
     index_file = showcase_dist / "index.html"
     if index_file.exists():
-        return HTMLResponse(index_file.read_text(encoding="utf-8"))
+        return HTMLResponse(
+            _rewrite_html(index_file.read_text(encoding="utf-8"), root_path),
+            headers=_no_cache_headers,
+        )
 
     # Fallback message if Showcase UI is not built
-    fallback_html = """<!DOCTYPE html>
+    admin_btn_href = f"{root_path}/admin" if root_path else "/admin"
+    fallback_html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Artemis Showcase UI - Not Built</title>
     <style>
-        body {
+        body {{
             font-family: system-ui, -apple-system, sans-serif;
             background: #0f172a;
             color: #f8fafc;
@@ -345,8 +546,8 @@ async def serve_showcase_spa(full_path: str):
             justify-content: center;
             height: 100vh;
             margin: 0;
-        }
-        .card {
+        }}
+        .card {{
             background: #1e293b;
             padding: 2.5rem;
             border-radius: 1rem;
@@ -354,16 +555,16 @@ async def serve_showcase_spa(full_path: str):
             max-width: 500px;
             text-align: center;
             border: 1px solid #334155;
-        }
-        h1 { color: #38bdf8; margin-top: 0; }
-        code {
+        }}
+        h1 {{ color: #38bdf8; margin-top: 0; }}
+        code {{
             background: #0f172a;
             padding: 0.25rem 0.5rem;
             border-radius: 0.375rem;
             color: #e2e8f0;
             font-size: 0.9em;
-        }
-        .btn {
+        }}
+        .btn {{
             display: inline-block;
             margin-top: 1.5rem;
             padding: 0.75rem 1.5rem;
@@ -373,8 +574,8 @@ async def serve_showcase_spa(full_path: str):
             text-decoration: none;
             border-radius: 0.5rem;
             transition: background 0.2s;
-        }
-        .btn:hover { background: #0284c7; color: #fff; }
+        }}
+        .btn:hover {{ background: #0284c7; color: #fff; }}
     </style>
 </head>
 <body>
@@ -384,7 +585,7 @@ async def serve_showcase_spa(full_path: str):
         <p>To compile the Showcase UI, run:</p>
         <p><code>cd apps/showcase_ui && npm install && npm run build</code></p>
         <p>Or launch using <code>./start.sh</code> or <code>artemis ui</code> to build automatically.</p>
-        <a class="btn" href="/admin">Go to Admin Debug Console →</a>
+        <a class="btn" href="{admin_btn_href}">Go to Admin Debug Console →</a>
     </div>
 </body>
 </html>"""

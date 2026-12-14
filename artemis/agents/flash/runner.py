@@ -298,9 +298,15 @@ class FlashRunner:
         """Initializes the Universal LLM via the Service Layer."""
         try:
             return get_llm(self.ctx, name="operator")
+        except (LookupError, ValueError, RuntimeError, OSError) as e:
+            logger.warning(f"Failed to get operator LLM from config, trying fallback: {e}")
+            try:
+                return get_llm(self.ctx, name="operator", use_fallback=True)
+            except (LookupError, ValueError, RuntimeError, OSError) as fb_err:
+                logger.warning(f"Fallback operator LLM also failed: {fb_err}. Using default.")
+            return RobustChatModelWrapper(get_google_llm(model_name="gemini-2.5-flash"), self.ctx)
         except Exception as e:
             logger.warning(f"Failed to get operator LLM from config, using default: {e}")
-
             return RobustChatModelWrapper(get_google_llm(model_name="gemini-2.5-flash"), self.ctx)
 
     def _render_system_prompt(self, tools_declaration: list) -> str:
@@ -676,9 +682,14 @@ class FlashRunner:
         norm_coords = None
         norm_start = None
         norm_end = None
-        if name in ("click", "tap", "long_press", "input_text", "release_drag_and_hold", "drop") and (
-            isinstance(resolved, (list, tuple)) and len(resolved) == 2
-        ):
+        if name in (
+            "click",
+            "tap",
+            "long_press",
+            "input_text",
+            "release_drag_and_hold",
+            "drop",
+        ) and (isinstance(resolved, (list, tuple)) and len(resolved) == 2):
             return [int(resolved[0]), int(resolved[1])], None, None
         if name in ("drag_and_drop", "drag", "drag_and_hold"):
             if isinstance(resolved, (list, tuple)) and len(resolved) == 4:

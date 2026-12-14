@@ -79,6 +79,7 @@ import urllib.request
 
 from artemis.config.constants import ENV_ARTEMIS_HELPER_AUTO_INSTALL
 from artemis.config.paths import get_temp_dir
+from artemis.resources import get_bundled_helper_dir
 from artemis.runtime.adb_endpoint import adb_command
 from third_party.mobile_use.utils.logger import get_logger
 
@@ -181,15 +182,27 @@ class BundledHelper:
 
 
 def load_bundled_helper(
-    apk_path: Path = BUNDLED_APK_PATH, manifest_path: Path = BUNDLED_MANIFEST_PATH
+    apk_path: Path | None = None, manifest_path: Path | None = None
 ) -> BundledHelper | None:
     """Read the bundled APK's manifest; ``None`` when the artifact is not shipped."""
-    if not apk_path.is_file() or not manifest_path.is_file():
+    if apk_path is None and manifest_path is None:
+        resolved_apk = BUNDLED_APK_PATH
+        resolved_manifest = BUNDLED_MANIFEST_PATH
+        if not resolved_apk.is_file() or not resolved_manifest.is_file():
+            helper_dir = get_bundled_helper_dir()
+            if helper_dir is not None:
+                resolved_apk = helper_dir / "ArtemisAccessibilityHelper.apk"
+                resolved_manifest = helper_dir / "helper_manifest.json"
+    else:
+        resolved_apk = apk_path if apk_path is not None else BUNDLED_APK_PATH
+        resolved_manifest = manifest_path if manifest_path is not None else BUNDLED_MANIFEST_PATH
+
+    if not resolved_apk.is_file() or not resolved_manifest.is_file():
         return None
     try:
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        data = json.loads(resolved_manifest.read_text(encoding="utf-8"))
         return BundledHelper(
-            apk_path=apk_path,
+            apk_path=resolved_apk,
             version_code=int(data["version_code"]),
             version_name=str(data.get("version_name", "")),
             sha256=str(data.get("sha256", "")),

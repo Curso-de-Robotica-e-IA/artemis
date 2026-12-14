@@ -35,7 +35,7 @@ from PIL import Image
 from pydantic import BaseModel
 import uiautomator2 as u2
 
-from artemis.runtime.adb_endpoint import adb_command
+from artemis.runtime.adb_endpoint import adb_command, sync_adbutils_endpoint
 from artemis.runtime.awake_service import ensure_device_awake
 from artemis.utils.cython_compat import CyFunctionDetector
 from artemis.utils.screencap import capture_adb_screencap_png
@@ -279,6 +279,10 @@ class UIAutomatorClient:
         # UIAutomator2 reads the screen. Client disconnects do not release it.
         if self._awake_strategy is None:
             self._awake_strategy = ensure_device_awake(self._device_id)
+
+        # Ensure adbutils/uiautomator2 target the configured ADB server endpoint
+        # (remote or forwarded ADB servers are not picked up from ADB_SERVER_SOCKET).
+        sync_adbutils_endpoint()
 
         # Retry connections while ADB recovers from a reboot or USB disconnect.
         logger.info(f"Connecting UIAutomator2 to device: {self._device_id}")

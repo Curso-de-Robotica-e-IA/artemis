@@ -27,7 +27,11 @@ from artemis.core.diagnostics.adb_server_connection import (
     adb_server_connection,
 )
 from artemis.core.diagnostics.engine import ReadinessEngine
-from artemis.runtime.adb_endpoint import ADB_ENDPOINT_ID_ENV, AdbSession
+from artemis.runtime.adb_endpoint import (
+    ADB_ENDPOINT_ID_ENV,
+    AdbSession,
+    sync_adbutils_endpoint,
+)
 
 
 @pytest.mark.parametrize(
@@ -67,6 +71,8 @@ def test_adb_session_builds_explicit_endpoint_command_and_environment():
     environment = session.environment({"EXISTING": "value"})
     assert environment["EXISTING"] == "value"
     assert environment["ADB_SERVER_SOCKET"] == "tcp:server.example:5040"
+    assert environment["ANDROID_ADB_SERVER_HOST"] == "server.example"
+    assert environment["ANDROID_ADB_SERVER_PORT"] == "5040"
     assert environment[ADB_ENDPOINT_ID_ENV] == endpoint.identity
 
 
@@ -294,3 +300,59 @@ async def test_remote_endpoint_blocks_local_emulator_launch(monkeypatch):
 
     assert result["status"] == "failed"
     assert "Switch to local ADB" in result["error"]
+
+
+def test_sync_adbutils_endpoint_updates_singleton_and_env(monkeypatch):
+    import adbutils
+
+    original_adb = adbutils.adb
+    original_device = adbutils.device
+    monkeypatch.setenv("ANDROID_ADB_SERVER_HOST", "127.0.0.1")
+    monkeypatch.setenv("ANDROID_ADB_SERVER_PORT", "5037")
+    try:
+        endpoint = AdbServerEndpoint("10.0.0.42", 5042)
+        resolved = sync_adbutils_endpoint(endpoint)
+
+        assert resolved == endpoint
+        assert os.environ["ANDROID_ADB_SERVER_HOST"] == "10.0.0.42"
+        assert os.environ["ANDROID_ADB_SERVER_PORT"] == "5042"
+        assert adbutils.adb.host == "10.0.0.42"
+        assert adbutils.adb.port == 5042
+        assert adbutils.device == adbutils.adb.device
+    finally:
+        adbutils.adb = original_adb
+        adbutils.device = original_device
+
+
+def test_ui_automator_connect_syncs_adbutils_before_u2_connect(monkeypatch):
+    from unittest.mock import MagicMock
+
+    import adbutils
+    from third_party.mobile_use.clients import ui_automator_client
+
+    original_adb = adbutils.adb
+    original_device = adbutils.device
+    monkeypatch.setattr(settings, "ADB_HOST", "10.0.0.99")
+    monkeypatch.setattr(settings, "ADB_PORT", 5099)
+    monkeypatch.setenv("ANDROID_ADB_SERVER_HOST", "127.0.0.1")
+    monkeypatch.setenv("ANDROID_ADB_SERVER_PORT", "5037")
+    monkeypatch.setattr(ui_automator_client, "_ensure_maestro_not_installed", lambda _: None)
+    monkeypatch.setattr(ui_automator_client, "ensure_device_awake", lambda _: "usb_stay_on")
+
+    observed: dict[str, object] = {}
+
+    def fake_connect(serial: str):
+        observed["serial"] = serial
+        observed["host"] = adbutils.adb.host
+        observed["port"] = adbutils.adb.port
+        return MagicMock()
+
+    monkeypatch.setattr(ui_automator_client.u2, "connect", fake_connect)
+    try:
+        client = ui_automator_client.UIAutomatorClient("N0TR210673")
+        client.connect()
+
+        assert observed == {"serial": "N0TR210673", "host": "10.0.0.99", "port": 5099}
+    finally:
+        adbutils.adb = original_adb
+        adbutils.device = original_device

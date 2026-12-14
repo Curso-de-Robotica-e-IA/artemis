@@ -70,8 +70,8 @@ def _extract_video_prefixes(
             conn.close()
 
     for raw in raw_paths:
-        if raw.startswith("/videos/"):
-            rel = raw.removeprefix("/videos/").split("?")[0]
+        if "/videos/" in raw:
+            rel = raw.partition("/videos/")[2].split("?")[0]
             ws_candidate = (WORKSPACE_ROOT / rel).parent
             candidate_parent = ws_candidate if ws_candidate.is_dir() else (traces_path / rel).parent
         else:
@@ -395,11 +395,13 @@ class MediaService:
     @staticmethod
     def path_to_video_url(p: Path) -> str:
         resolved = p.resolve()
+        root_path = os.environ.get("ARTEMIS_ROOT_PATH", "").strip().rstrip("/")
+        prefix = f"{root_path}/videos/" if root_path else "/videos/"
         try:
             rel = resolved.relative_to(WORKSPACE_ROOT)
-            return f"/videos/{urllib.parse.quote(rel.as_posix(), safe='/')}"
+            return f"{prefix}{urllib.parse.quote(rel.as_posix(), safe='/')}"
         except ValueError:
-            return f"/videos/{urllib.parse.quote(resolved.as_posix().lstrip('/'), safe='/:')}"
+            return f"{prefix}{urllib.parse.quote(resolved.as_posix().lstrip('/'), safe='/:')}"
 
     @classmethod
     def build_video_index(cls) -> dict[str, str]:
@@ -515,10 +517,16 @@ class MediaService:
     @classmethod
     def resolve_video_segments(cls, video_url: str | None) -> list[dict[str, Any]]:
         """Resolve a recording sidecar manifest into browser-safe segment URLs."""
-        if not video_url or not video_url.startswith("/videos/"):
+        if not video_url or "/videos/" not in video_url:
             return []
-        relative = urllib.parse.unquote(video_url.removeprefix("/videos/"))
-        video_path = (WORKSPACE_ROOT / relative).resolve()
+        relative = urllib.parse.unquote(video_url.partition("/videos/")[2])
+        candidate = Path(relative)
+        if candidate.is_absolute() and candidate.is_file():
+            video_path = candidate.resolve()
+        elif Path("/" + relative).is_file():
+            video_path = Path("/" + relative).resolve()
+        else:
+            video_path = (WORKSPACE_ROOT / relative).resolve()
         manifest_path = video_path.parent / "recording.json"
         if not manifest_path.is_file():
             return []

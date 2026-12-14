@@ -74,10 +74,23 @@ def test_targeted_frame_extraction_uses_requested_timestamps():
 def test_scrcpy_recording_locks_each_segment_orientation(tmp_path):
     output_path = tmp_path / "recording.mkv"
 
-    command = build_scrcpy_record_command("scrcpy", "device-1", output_path)
+    # Default / v2+ behavior
+    command_v2 = build_scrcpy_record_command(
+        "scrcpy", "device-1", output_path, scrcpy_version=(2, 0)
+    )
+    assert "--no-window" in command_v2
+    assert "--capture-orientation=@" in command_v2
+    assert "--video-bit-rate" in command_v2
+    assert command_v2[command_v2.index("--record") + 1] == str(output_path)
 
-    assert "--capture-orientation=@" in command
-    assert command[command.index("--record") + 1] == str(output_path)
+    # Legacy v1 behavior
+    command_v1 = build_scrcpy_record_command(
+        "scrcpy", "device-1", output_path, scrcpy_version=(1, 25)
+    )
+    assert "--no-display" in command_v1
+    assert "--lock-video-orientation" in command_v1
+    assert "--bit-rate" in command_v1
+    assert command_v1[command_v1.index("--record") + 1] == str(output_path)
 
 
 @pytest.mark.asyncio

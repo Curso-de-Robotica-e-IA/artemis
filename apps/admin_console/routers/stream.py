@@ -17,6 +17,7 @@
 Exposes real-time screen streaming endpoints for the Web UI.
 """
 
+import os
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Request
@@ -67,11 +68,11 @@ async def get_device_stream_state(serial: str | None = None, session_id: str | N
         )
         if v
     }
-    live_url = (
-        f"/api/stream/device-live?{urlencode(query_params)}"
-        if query_params
-        else "/api/stream/device-live"
+    root_path = os.environ.get("ARTEMIS_ROOT_PATH", "").strip().rstrip("/")
+    base_stream_path = (
+        f"{root_path}/api/stream/device-live" if root_path else "/api/stream/device-live"
     )
+    live_url = f"{base_stream_path}?{urlencode(query_params)}" if query_params else base_stream_path
     return JSONResponse(
         {
             "connected": resolved_serial is not None,

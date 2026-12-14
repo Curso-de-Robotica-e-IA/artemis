@@ -186,7 +186,17 @@ class Settings(BaseSettings):
         if isinstance(v, (int, float)):
             return None if v <= 0 else float(v)
         s = str(v).strip().lower()
-        if s in ("0", "-1", "none", "null", "unlimited", "infinite", "disable", "disabled", "false"):
+        if s in (
+            "0",
+            "-1",
+            "none",
+            "null",
+            "unlimited",
+            "infinite",
+            "disable",
+            "disabled",
+            "false",
+        ):
             return None
         try:
             val = float(s)
@@ -266,7 +276,7 @@ class Settings(BaseSettings):
             "API_KEY",
         ):
             val = getattr(self, attr, None)
-            if val and is_placeholder_key(val):
+            if val is not None and is_placeholder_key(val):
                 setattr(self, attr, None)
 
         if not self.GOOGLE_API_KEY:

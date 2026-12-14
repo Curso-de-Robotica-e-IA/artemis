@@ -133,6 +133,19 @@ async def test_list_custom_models_falls_back_to_native_ollama_tags(monkeypatch):
     assert body["endpoint_used"] == "http://192.168.155.5:11434/api/tags"
     assert [m["id"] for m in body["models"]] == ["ornith-1.5:35b"]
 
+    # Verify POST /api/system/custom-models with JSON body produces identical result
+    with patch.object(custom_model_service.httpx, "AsyncClient", _make_fake_async_client(routes)):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as ac:
+            post_res = await ac.post(
+                "/api/system/custom-models",
+                json={"base_url": "http://192.168.155.5:11434"},
+            )
+
+    assert post_res.status_code == 200
+    post_body = post_res.json()
+    assert post_body["endpoint_used"] == "http://192.168.155.5:11434/api/tags"
+    assert [m["id"] for m in post_body["models"]] == ["ornith-1.5:35b"]
+
 
 @pytest.mark.asyncio
 async def test_list_custom_models_rejects_invalid_scheme_and_remote_clients():
@@ -149,6 +162,40 @@ async def test_list_custom_models_rejects_invalid_scheme_and_remote_clients():
             params={"base_url": "http://127.0.0.1:11434/v1"},
         )
     assert remote_res.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_list_custom_models_allows_remote_origin_when_configured(monkeypatch):
+    monkeypatch.setenv("ARTEMIS_ALLOW_REMOTE_ADB_CONFIGURATION", "true")
+    monkeypatch.setenv("ARTEMIS_ALLOWED_HOSTS", "cinmoto.mot.com")
+
+    routes = {
+        "http://192.168.27.237:11434/models": (
+            200,
+            {"data": [{"id": "llama3.2:latest", "owned_by": "library"}]},
+        ),
+        "http://192.168.27.237:11434/api/tags": (
+            200,
+            {"models": [{"name": "llama3.2:latest"}]},
+        ),
+    }
+
+    with patch.object(custom_model_service.httpx, "AsyncClient", _make_fake_async_client(routes)):
+        async with AsyncClient(
+            transport=ASGITransport(app=app, client=("172.19.0.3", 55520)),
+            base_url="https://cinmoto.mot.com",
+            headers={
+                "Host": "cinmoto.mot.com",
+                "Origin": "https://cinmoto.mot.com",
+            },
+        ) as ac:
+            post_res = await ac.post(
+                "/api/system/custom-models",
+                json={"base_url": "http://192.168.27.237:11434/v1"},
+            )
+
+    assert post_res.status_code == 200
+    assert post_res.json()["models"][0]["id"] == "llama3.2:latest"
 
 
 @pytest.mark.asyncio

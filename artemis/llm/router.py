@@ -27,7 +27,7 @@ from typing import Any
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field
 
-from artemis.config.settings import settings
+from artemis.config.settings import is_placeholder_key, settings
 from artemis.llm.google.provider import supports_thinking_level
 from third_party.mobile_use.utils.logger import get_logger
 
@@ -287,11 +287,14 @@ class ModelFactory:
         elif provider == ModelProvider.OPENAI:
             from langchain_openai import ChatOpenAI
 
-            api_key = (
+            api_key_str = (
                 endpoint.api_key
                 or (settings.OPENAI_API_KEY.get_secret_value() if settings.OPENAI_API_KEY else None)
-                or os.environ.get("OPENAI_API_KEY", "EMPTY")
+                or os.environ.get("OPENAI_API_KEY")
             )
+            api_key = (
+                api_key_str.strip() if api_key_str and not is_placeholder_key(api_key_str) else None
+            ) or "EMPTY"
             base_url = endpoint.api_base or (
                 str(settings.OPENAI_BASE_URL) if settings.OPENAI_BASE_URL else None
             )
@@ -376,9 +379,23 @@ class ModelFactory:
         elif provider in (ModelProvider.OLLAMA, ModelProvider.VLLM, ModelProvider.CUSTOM):
             from langchain_openai import ChatOpenAI
 
-            api_key = endpoint.api_key or os.environ.get("OPENAI_API_KEY", "EMPTY")
-            base_url = endpoint.api_base or os.environ.get(
-                "OPENAI_BASE_URL", "http://localhost:8000/v1"
+            api_key_str = (
+                endpoint.api_key
+                or (settings.OPENAI_API_KEY.get_secret_value() if settings.OPENAI_API_KEY else None)
+                or os.environ.get("OPENAI_API_KEY")
+            )
+            api_key = (
+                api_key_str.strip() if api_key_str and not is_placeholder_key(api_key_str) else None
+            ) or "EMPTY"
+            base_url = (
+                endpoint.api_base
+                or (str(settings.OPENAI_BASE_URL) if settings.OPENAI_BASE_URL else None)
+                or os.environ.get("OPENAI_BASE_URL")
+                or (
+                    "http://localhost:11434/v1"
+                    if provider == ModelProvider.OLLAMA
+                    else "http://localhost:8000/v1"
+                )
             )
             kwargs = {
                 "model": endpoint.model_name,

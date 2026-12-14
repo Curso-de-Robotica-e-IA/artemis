@@ -54,8 +54,8 @@ from artemis.memory.transcript import (
 
 # SHA-256 snapshots of the legacy system message with the fixed inputs below.
 # Update these when an intentional template change alters the rendered prompt.
-GOLDEN_EMPTY_PLAN = "643fe1ca3054da2a87dde7143cfd9b20f7ba5f685c264acf6056ff6d402c6999"
-GOLDEN_SENTINEL_PLAN = "a874089a20b2b43175a219992c2d0e968bb0445095374a1dd46d04602e6dd721"
+GOLDEN_EMPTY_PLAN = "40a1494c609f8610bc6ea3f077e95cfafdd470031013d98cf09426191cdf3ea0"
+GOLDEN_SENTINEL_PLAN = "c19f66024efc48bf3abbdc005fe361724b127f08a34a89d54537f2d6d556b4c5"
 
 SCREENSHOT_B64 = base64.b64encode(b"fake-jpeg-bytes").decode("utf-8")
 

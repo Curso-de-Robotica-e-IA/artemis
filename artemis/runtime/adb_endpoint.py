@@ -26,6 +26,7 @@ from dataclasses import asdict, dataclass
 import os
 import re
 import subprocess
+import sys
 from typing import Any, Mapping, MutableMapping, Sequence
 
 from artemis.config import settings
@@ -109,7 +110,11 @@ class AdbEndpoint:
         target["ADB_HOST"] = self.host
         target["ADB_PORT"] = str(self.port)
         target["ADB_SERVER_SOCKET"] = self.socket
+        target["ANDROID_ADB_SERVER_HOST"] = self.host
+        target["ANDROID_ADB_SERVER_PORT"] = str(self.port)
         target[ADB_ENDPOINT_ID_ENV] = self.identity
+        if environment is None:
+            sync_adbutils_endpoint(self)
         return target
 
 
@@ -166,6 +171,32 @@ def current_adb_endpoint() -> AdbEndpoint:
     host = settings.ADB_HOST or os.environ.get("ADB_HOST") or DEFAULT_ADB_HOST
     port = settings.ADB_PORT or os.environ.get("ADB_PORT") or DEFAULT_ADB_PORT
     return AdbEndpoint.create(str(host), int(port))
+
+
+def sync_adbutils_endpoint(endpoint: AdbEndpoint | None = None) -> AdbEndpoint:
+    """Ensure ``adbutils``'s module-level client targets the configured ADB endpoint.
+
+    ``adbutils.adb`` is instantiated once at import time from
+    ``ANDROID_ADB_SERVER_HOST`` / ``ANDROID_ADB_SERVER_PORT`` (defaulting to
+    ``127.0.0.1:5037``). Libraries such as ``uiautomator2`` delegate to
+    ``adbutils.adb``, so whenever Artemis targets a remote ADB server or
+    switches endpoints at runtime, the singleton must be synchronized.
+    """
+    resolved = endpoint or current_adb_endpoint()
+    os.environ["ANDROID_ADB_SERVER_HOST"] = resolved.host
+    os.environ["ANDROID_ADB_SERVER_PORT"] = str(resolved.port)
+    adbutils_mod: Any = sys.modules.get("adbutils")
+    if adbutils_mod is not None:
+        current = getattr(adbutils_mod, "adb", None)
+        if (
+            current is None
+            or getattr(current, "host", None) != resolved.host
+            or getattr(current, "port", None) != resolved.port
+        ):
+            client = adbutils_mod.AdbClient(host=resolved.host, port=resolved.port)
+            adbutils_mod.adb = client
+            adbutils_mod.device = client.device
+    return resolved
 
 
 def adb_command(arguments: Sequence[str]) -> list[str]:

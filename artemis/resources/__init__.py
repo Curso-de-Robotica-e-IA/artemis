@@ -36,4 +36,18 @@ def get_bundled_showcase_dist() -> Path | None:
     return candidate if (candidate / "index.html").is_file() else None
 
 
-__all__ = ["get_bundled_config_path", "get_bundled_showcase_dist"]
+def get_bundled_helper_dir() -> Path | None:
+    """Return the bundled accessibility helper directory when complete."""
+    candidate = _resource_path("accessibility_helper")
+    if (candidate / "ArtemisAccessibilityHelper.apk").is_file() and (
+        candidate / "helper_manifest.json"
+    ).is_file():
+        return candidate
+    return None
+
+
+__all__ = [
+    "get_bundled_config_path",
+    "get_bundled_helper_dir",
+    "get_bundled_showcase_dist",
+]

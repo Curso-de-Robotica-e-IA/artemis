@@ -36,6 +36,20 @@ def _showcase_dist(source_root: Path) -> Path | None:
     return next((path for path in candidates if (path / "index.html").is_file()), None)
 
 
+def _helper_bundle_dir(source_root: Path) -> Path | None:
+    """Locate the prebuilt accessibility helper APK and manifest when present."""
+    candidates = (
+        source_root / "packages" / "artemis-accessibility-helper",
+        source_root / "artemis" / "resources" / "accessibility_helper",
+    )
+    for path in candidates:
+        if (path / "ArtemisAccessibilityHelper.apk").is_file() and (
+            path / "helper_manifest.json"
+        ).is_file():
+            return path
+    return None
+
+
 def _copy_release_resources(source_root: Path, resource_root: Path) -> None:
     """Stage immutable runtime resources into a wheel or source distribution."""
     config_candidates = (
@@ -61,6 +75,19 @@ def _copy_release_resources(source_root: Path, resource_root: Path) -> None:
     if showcase_target.exists():
         shutil.rmtree(showcase_target)
     shutil.copytree(showcase_source, showcase_target)
+
+    helper_source = _helper_bundle_dir(source_root)
+    if helper_source is not None:
+        helper_target = resource_root / "accessibility_helper"
+        helper_target.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(
+            helper_source / "ArtemisAccessibilityHelper.apk",
+            helper_target / "ArtemisAccessibilityHelper.apk",
+        )
+        shutil.copy2(
+            helper_source / "helper_manifest.json",
+            helper_target / "helper_manifest.json",
+        )
 
 
 class build_py(_build_py):
@@ -150,7 +177,12 @@ setup(
     ),
     package_data={
         "artemis": ["**/*.json", "**/*.md"],
-        "artemis.resources": ["config/*.jsonc", "showcase_ui/*", "showcase_ui/**/*"],
+        "artemis.resources": [
+            "config/*.jsonc",
+            "accessibility_helper/*",
+            "showcase_ui/*",
+            "showcase_ui/**/*",
+        ],
         "apps.admin_console": ["index.html"],
         # third_party has no __init__.py (namespace package), so it does not clash
         # with other distributions that also ship a third_party directory.

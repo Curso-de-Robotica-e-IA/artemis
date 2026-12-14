@@ -275,6 +275,8 @@ class AdbServerConnectionManager:
     def _probe_environment() -> dict[str, str]:
         environment = os.environ.copy()
         environment.pop("ADB_SERVER_SOCKET", None)
+        environment.pop("ANDROID_ADB_SERVER_HOST", None)
+        environment.pop("ANDROID_ADB_SERVER_PORT", None)
         return environment
 
     @classmethod

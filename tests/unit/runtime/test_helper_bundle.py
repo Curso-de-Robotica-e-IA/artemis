@@ -50,3 +50,28 @@ def test_load_bundled_helper_reads_manifest():
 
 def test_load_bundled_helper_returns_none_when_missing(tmp_path):
     assert load_bundled_helper(tmp_path / "x.apk", tmp_path / "x.json") is None
+
+
+def test_load_bundled_helper_falls_back_to_packaged_resources(tmp_path, monkeypatch):
+    from artemis.runtime import helper_manager
+
+    packaged_dir = tmp_path / "accessibility_helper"
+    packaged_dir.mkdir(parents=True)
+    apk_file = packaged_dir / "ArtemisAccessibilityHelper.apk"
+    manifest_file = packaged_dir / "helper_manifest.json"
+    apk_file.write_bytes(b"fake-apk")
+    manifest_file.write_text(
+        json.dumps({"version_code": 7, "version_name": "1.7.0", "sha256": "abc123"}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(helper_manager, "BUNDLED_APK_PATH", tmp_path / "missing.apk")
+    monkeypatch.setattr(helper_manager, "BUNDLED_MANIFEST_PATH", tmp_path / "missing.json")
+    monkeypatch.setattr(helper_manager, "get_bundled_helper_dir", lambda: packaged_dir)
+
+    bundled = load_bundled_helper()
+    assert bundled is not None
+    assert bundled.apk_path == apk_file
+    assert bundled.version_code == 7
+    assert bundled.version_name == "1.7.0"
+    assert bundled.sha256 == "abc123"

@@ -261,26 +261,34 @@ class AndroidAdbDriver(BaseDeviceDriver):
             else base64.b64decode(clean_b64)
         )
 
-        if not current_activity or current_activity.startswith("android.widget.") or current_activity.startswith("android.view."):
+        if (
+            not current_activity
+            or not isinstance(current_activity, str)
+            or current_activity.startswith("android.widget.")
+            or current_activity.startswith("android.view.")
+        ):
             try:
                 if hasattr(self.device, "app_current"):
                     app_info = await asyncio.to_thread(self.device.app_current)
-                    if hasattr(app_info, "activity"):
-                        pkg = getattr(app_info, "package", current_package)
-                        act = app_info.activity
-                        if act and act.startswith(".") and pkg:
-                            current_activity = f"{pkg}{act}"
-                        else:
-                            current_activity = act
-                        current_package = pkg or current_package
-                    elif isinstance(app_info, dict):
-                        pkg = app_info.get("package", current_package)
+                    pkg = None
+                    act = None
+                    if isinstance(app_info, dict):
+                        pkg = app_info.get("package")
                         act = app_info.get("activity")
-                        if act and act.startswith(".") and pkg:
-                            current_activity = f"{pkg}{act}"
+                    elif hasattr(app_info, "activity"):
+                        pkg = getattr(app_info, "package", None)
+                        act = getattr(app_info, "activity", None)
+                    if isinstance(pkg, str) and pkg:
+                        current_package = pkg
+                    if isinstance(act, str) and act:
+                        if (
+                            act.startswith(".")
+                            and isinstance(current_package, str)
+                            and current_package
+                        ):
+                            current_activity = f"{current_package}{act}"
                         else:
                             current_activity = act
-                        current_package = pkg or current_package
             except Exception as e:
                 logger.debug(f"Device app_current fallback failed: {e}")
 
@@ -292,8 +300,8 @@ class AndroidAdbDriver(BaseDeviceDriver):
             width=w,
             height=h,
             platform="android",
-            package=current_package,
-            activity=current_activity,
+            package=current_package if isinstance(current_package, str) else None,
+            activity=current_activity if isinstance(current_activity, str) else None,
         )
 
     async def tap(
@@ -424,9 +432,7 @@ class AndroidAdbDriver(BaseDeviceDriver):
             if hold_ms > 0:
                 parts.append(f"sleep {hold_ms / 1000.0:.3f}")
             if (end_x, end_y) != (start_x, start_y):
-                parts.extend(
-                    self._build_move_commands(start_x, start_y, end_x, end_y, duration_ms)
-                )
+                parts.extend(self._build_move_commands(start_x, start_y, end_x, end_y, duration_ms))
             else:
                 parts.append(f"input motionevent MOVE {end_x} {end_y}")
         else:

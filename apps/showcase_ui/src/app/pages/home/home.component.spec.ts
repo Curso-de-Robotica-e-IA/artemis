@@ -230,7 +230,7 @@ describe('HomeComponent Screenshot Resolution Card', () => {
 
     // Auto-fetched default provider ('google') and Pro Mode target provider ('openai')
     const googleModelsReq = http.expectOne(
-      r => r.url === '/api/system/custom-models' && r.params.get('provider') === 'google'
+      r => r.url === '/api/system/custom-models' && (r.body?.provider === 'google' || r.params.get('provider') === 'google')
     );
     googleModelsReq.flush({
       provider: 'google',
@@ -238,7 +238,7 @@ describe('HomeComponent Screenshot Resolution Card', () => {
     });
 
     const openaiModelsReq = http.expectOne(
-      r => r.url === '/api/system/custom-models' && r.params.get('provider') === 'openai'
+      r => r.url === '/api/system/custom-models' && (r.body?.provider === 'openai' || r.params.get('provider') === 'openai')
     );
     openaiModelsReq.flush({
       provider: 'openai',
@@ -280,7 +280,7 @@ describe('HomeComponent Screenshot Resolution Card', () => {
 
     // Flush the automatic initial model discovery for default provider ('google')
     http
-      .expectOne(r => r.url === '/api/system/custom-models' && r.params.get('provider') === 'google')
+      .expectOne(r => r.url === '/api/system/custom-models' && (r.body?.provider === 'google' || r.params.get('provider') === 'google'))
       .flush({ provider: 'google', models: [] });
 
     // Test GEMINI_API_KEY
@@ -331,7 +331,7 @@ describe('HomeComponent Screenshot Resolution Card', () => {
     });
 
     const reloadModelsReq = http.expectOne(
-      r => r.url === '/api/system/custom-models' && r.params.get('provider') === 'google'
+      r => r.url === '/api/system/custom-models' && (r.body?.provider === 'google' || r.params.get('provider') === 'google')
     );
     reloadModelsReq.flush({
       provider: 'google',
@@ -356,7 +356,7 @@ describe('HomeComponent Screenshot Resolution Card', () => {
 
     http.expectOne('/api/system/model-config-env').flush(initialConfig);
     http
-      .expectOne(r => r.url === '/api/system/custom-models' && r.params.get('provider') === 'google')
+      .expectOne(r => r.url === '/api/system/custom-models' && (r.body?.provider === 'google' || r.params.get('provider') === 'google'))
       .flush({ provider: 'google', models: [] });
     fixture.detectChanges();
     expect(component.isCredentialsReady()).toBeFalse();
