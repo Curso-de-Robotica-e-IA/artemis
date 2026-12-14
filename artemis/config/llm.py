@@ -134,7 +134,20 @@ class LLMConfig(LLMConfigBase):
             elif item in ("validator_pixel_safety_net", "planner_validation"):
                 # Both are cheap, high-frequency judges: the pixel safety net
                 # runs before actions, the planner validator after every
-                # milestone edit. They share one lightweight default.
+                # milestone edit. When running on a non-Google default (or
+                # operator when default is omitted in SDK usage), inherit that
+                # provider/model at temperature 0 instead of demanding
+                # GOOGLE_API_KEY.
+                base_node = self.default or self.operator
+                if base_node is not None and base_node.provider != "google":
+                    updated_fallback = (
+                        base_node.fallback.model_copy(update={"temperature": 0.0})
+                        if base_node.fallback is not None
+                        else base_node.fallback
+                    )
+                    return base_node.model_copy(
+                        update={"temperature": 0.0, "fallback": updated_fallback}
+                    )
                 return lightweight_judge_default()
             elif item == "output_analyzer":
                 return self.log_analyzer
@@ -208,6 +221,13 @@ def _expand_default_into_nodes(config_dict: dict) -> dict:
         "explorer",
     ]
 
+    optional_agent_nodes = (
+        "history_analyzer",
+        "validator_pixel_safety_net",
+        "planner_validation",
+        "output_analyzer",
+    )
+
     all_utils_nodes = [
         "outputter",
         "hopper",
@@ -218,6 +238,32 @@ def _expand_default_into_nodes(config_dict: dict) -> dict:
     result: dict[str, Any] = {"default": dict(default_model_cfg)}
     for node in all_agent_nodes:
         result[node] = _merge_node_override(default_model_cfg, nodes_override.get(node))
+
+    for node in optional_agent_nodes:
+        override = nodes_override.get(node)
+        if not isinstance(override, dict) or not override:
+            result[node] = None
+            continue
+        if node in ("validator_pixel_safety_net", "planner_validation"):
+            use_judge_base = (
+                default_model_cfg.get("provider") == "google"
+                and not override.get("model")
+                and not override.get("provider")
+            )
+            base_cfg = (
+                lightweight_judge_default().model_dump() if use_judge_base else default_model_cfg
+            )
+            node_cfg = _merge_node_override(base_cfg, override)
+            if "temperature" not in override:
+                node_cfg["temperature"] = 0.0
+            raw_fb_override = (
+                override.get("fallback") if isinstance(override.get("fallback"), dict) else {}
+            )
+            if isinstance(node_cfg.get("fallback"), dict) and "temperature" not in raw_fb_override:
+                node_cfg["fallback"]["temperature"] = 0.0
+            result[node] = node_cfg
+        else:
+            result[node] = _merge_node_override(default_model_cfg, override)
 
     utils_dict: dict[str, Any] = {}
     for util in all_utils_nodes:

@@ -570,6 +570,14 @@ class Agent(AgentBase):
         result = []
         for s in step_records:
             action_data = s.action_taken or {}
+            # The DataEngine persists ``action_taken`` as a list of action dicts
+            # (the Operator emits ``actions_list``), so normalize to the primary
+            # action dict before the ``.get`` reads below to keep this type-safe.
+            if isinstance(action_data, list):
+                action_data = next(
+                    (item for item in action_data if isinstance(item, dict)),
+                    {},
+                )
             action_name = action_data.get("action", "")
             norm_coords = action_data.get("normalized_coordinates") or action_data.get("coordinates")
             args = action_data.get("args") or {}

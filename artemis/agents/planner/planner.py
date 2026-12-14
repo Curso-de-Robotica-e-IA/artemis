@@ -22,8 +22,9 @@ from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
 from artemis.context import ArtemisContext
+from artemis.core.tool_failure import is_tool_failure
 from artemis.controllers.unified_controller import UnifiedMobileController
-from artemis.data_engine.trace import CURRENT_TRACE_ID, TraceSpan, trace
+from artemis.data_engine.trace import CURRENT_TRACE_ID, TraceSpan, smart_serialize, trace
 from artemis.graph.state import State
 from artemis.graph.visibility import strict_state
 from artemis.services.llm import (
@@ -196,9 +197,10 @@ async def run_async_planner_validation(
         }
     except Exception as e:
         logger.error(f"Planner async validation failed: {e}")
-        # In case of error, we fallback to approving so we don't block the agent unnecessarily
+        # Surface the error explicitly so execution_check_node skips the
+        # advisory warning without blocking the Operator or logging "approved".
         return {
-            "status": "success",
+            "status": "error",
             "feedback": f"Validation failed with error: {e}",
         }
 
@@ -338,15 +340,11 @@ class PlannerNode:
                     else:
                         tool_to_run = next((t for t in all_tools if t.name == tool_name), None)
 
-                    if tool_to_run and tool_to_run.name in [
-                        "save_note",
-                        "update_note",
-                    ]:
-                        tool_called = True
                     if tool_to_run:
                         args = dict(tc["args"])
-                        with TraceSpan(name=tool_name, ctx=self.ctx) as span:
-                            span.payload = {"args": args}
+                        span = TraceSpan(name=tool_name, trace_type="tool", ctx=self.ctx)
+                        span.payload = {"args": {k: smart_serialize(v) for k, v in args.items()}}
+                        with span:
                             try:
                                 logger.info(
                                     f"Tool {tool_name} expected args:"
@@ -359,14 +357,23 @@ class PlannerNode:
                                     args=args,
                                     tool_call_id=tc["id"],
                                     state=state,
+                                    record_trace=False,
                                 )
                                 result_content = get_tool_result_content(result_obj)
-                                span.result = result_content
+                                is_err = is_tool_failure(result_obj)
+                                if is_err:
+                                    span.status = "failed"
+                                    span.error = str(result_content)
+                                else:
+                                    span.result = result_content
+                                    if tool_to_run.name in ("save_note", "update_note"):
+                                        tool_called = True
 
                                 current_messages.append(
                                     ToolMessage(
                                         tool_call_id=tc["id"],
                                         content=result_content,
+                                        status="error" if is_err else "success",
                                     )
                                 )
                             except Exception as e:

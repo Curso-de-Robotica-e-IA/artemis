@@ -80,7 +80,7 @@ DEVICE_SERIAL = get_device_serial()
 # Dica: defina auto_close=False se preferir manter a janela do scrcpy aberta após a automação
 
 task_description = {
-    "preconditions": {"control_center_style": "modern"},
+    "preconditions": ["Active control center style with modern mode"],
       "goal": "Verify Quick Settings (Modern Control Center style): 1) Swipe down from the top-right corner to open Modern Quick Settings with blurred background and verify the brightness slider icon animation across high (filled), middle (half), and low (hollow) brightness levels. 2) Check that Device control / smart control is available. 3) Tap the Internet tile and verify the popup displays Mobile Data and Wi-Fi. 4) Swipe down from the top-left corner to open the Notification curtain with blurred background and scroll through the notifications. 5) Swipe left on the Notification curtain to switch to Quick Settings, then swipe right on Quick Settings to return to the Notification curtain.",
       "notes": "Setup posts 6 benchmark notifications for deterministic scroll verification. Device MUST be in Modern control center style (Settings > Home & lock screen > Control Center > Modern style); Classic style fails this task. Enforcement: am start -n com.android.systemui/com.motorola.systemui.prc.settings.PanelViewSettingActivity then select 'Modern style' (not stored in the settings provider; SystemUI-internal storage)."
     }
@@ -90,17 +90,11 @@ with start_screen_mirror(device_serial=DEVICE_SERIAL, auto_close=True):
         # Basic task execution
         start_time = time.time()
         result = bot.run(
-            f"{task_description['preconditions']} {task_description["goal"]}",
+            str(task_description),
             return_steps=True,
         )
         end_time = time.time()
         print(f"Execution time: {end_time - start_time:.2f} seconds")
 
-if result and "steps" in result:
-    for step in result["steps"]:
-        print(f"\nPasso {step['step_number']}: {step['command']}")
-        print(f"  Activity atual: {step.get('current_activity') or step.get('activity') or 'Desconhecida'}")
-        print(f"  Coordenadas (0-1000): {step['coordinates']}")
-        print(f"  Pixels reais na tela: {step['pixel_coordinates']}")
-        print(f"  Argumentos: {step['args']}")
-        print(f"  Status da ação: {step.get('status', 'concluído')}")
+        print("Task Result:")
+        print(result)

@@ -95,4 +95,41 @@ describe('action card details from trace records', () => {
     expect(marker.style.left).toBe('50%');
     expect(marker.style.top).toBe('10%');
   });
+
+  it('respects coordinate_space pixel when coordinates are below 1000', () => {
+    const img = { naturalWidth: 1220, naturalHeight: 2712 } as unknown as HTMLImageElement;
+
+    const tapOverlay = document.createElement('div');
+    drawActionCoordinatesOnOverlay(img, tapOverlay, {
+      action: 'tap',
+      coordinates: [334, 660],
+      coordinate_space: 'pixel'
+    });
+    const tapMarker = tapOverlay.querySelector('.action-point-marker') as HTMLElement;
+    expect(tapMarker).not.toBeNull();
+    expect(parseFloat(tapMarker.style.left)).toBeCloseTo((334 / 1220) * 100, 1);
+    expect(parseFloat(tapMarker.style.top)).toBeCloseTo((660 / 2712) * 100, 1);
+
+    const seqOverlay = document.createElement('div');
+    drawActionCoordinatesOnOverlay(img, seqOverlay, {
+      action: 'click_sequence',
+      sequence: [[334, 660], [500, 800]],
+      coordinate_space: 'pixel'
+    });
+    const seqMarkers = seqOverlay.querySelectorAll('.action-point-marker');
+    expect(seqMarkers.length).toBe(2);
+    expect(parseFloat((seqMarkers[0] as HTMLElement).style.left)).toBeCloseTo((334 / 1220) * 100, 1);
+    expect(parseFloat((seqMarkers[0] as HTMLElement).style.top)).toBeCloseTo((660 / 2712) * 100, 1);
+
+    const swipeOverlay = document.createElement('div');
+    drawActionCoordinatesOnOverlay(img, swipeOverlay, {
+      action: 'swipe',
+      coordinates: [334, 660, 334, 900],
+      coordinate_space: 'pixel'
+    });
+    const line = swipeOverlay.querySelector('svg line') as SVGLineElement;
+    expect(line).not.toBeNull();
+    expect(parseFloat(line.getAttribute('x1') || '0')).toBeCloseTo((334 / 1220) * 100, 1);
+    expect(parseFloat(line.getAttribute('y1') || '0')).toBeCloseTo((660 / 2712) * 100, 1);
+  });
 });

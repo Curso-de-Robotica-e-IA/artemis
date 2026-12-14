@@ -14,6 +14,17 @@
 
 """HTTP Touch & Input API interface."""
 
-from artemis.interfaces.touch_api.server import app, create_touch_api_app
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from artemis.interfaces.touch_api.server import app, create_touch_api_app
 
 __all__ = ["app", "create_touch_api_app"]
+
+
+def __getattr__(name: str) -> Any:
+    if name in __all__:
+        from artemis.interfaces.touch_api import server
+
+        return getattr(server, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

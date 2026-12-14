@@ -927,3 +927,92 @@ def test_draw_action_overlay_rendering():
         action_args={"target": [100, 100]},
     )
     assert corrupt_result == b"invalid_bytes"
+
+
+def test_draw_action_overlay_hollow_ring_preserves_center_pixels():
+    """Tap marker leaves the center area largely transparent so labels remain legible."""
+    import io
+    from PIL import Image
+    from artemis.utils.visualization import draw_action_overlay_on_image
+
+    base_rgb = (20, 120, 210)
+    img = Image.new("RGB", (1220, 2712), color=base_rgb)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    raw_bytes = buf.getvalue()
+
+    annotated = draw_action_overlay_on_image(
+        image_bytes=raw_bytes,
+        action_name="tap",
+        action_args={"coordinates": [610, 1356], "coordinate_space": "pixel"},
+    )
+    res_img = Image.open(io.BytesIO(annotated)).convert("RGB")
+    r, g, b = res_img.getpixel((610, 1356))
+    # With alpha=28/255 (~11%) red tint over (20, 120, 210), blue stays dominant
+    # and the center is not overwritten by opaque white (255, 255, 255) or red (255, 0, 0).
+    assert b >= int(base_rgb[2] * 0.85)
+    assert g >= int(base_rgb[1] * 0.80)
+    assert r < 80
+
+
+def test_draw_action_overlay_respects_explicit_pixel_coordinate_space():
+    """coordinate_space='pixel' avoids rescaling coordinates <= 1000 across action types."""
+    import io
+    from PIL import Image
+    from artemis.utils.visualization import (
+        draw_action_overlay_on_image,
+        overlay_action_on_screenshot,
+    )
+
+    width, height = 1220, 2712
+    bg = (10, 20, 30)
+    img = Image.new("RGB", (width, height), color=bg)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    raw_bytes = buf.getvalue()
+
+    def _max_diff(data: bytes, cx: int, cy: int, box: int = 45) -> int:
+        im = Image.open(io.BytesIO(data)).convert("RGB")
+        best = 0
+        for px in range(max(0, cx - box), min(width, cx + box + 1), 2):
+            for py in range(max(0, cy - box), min(height, cy + box + 1), 2):
+                pr, pg, pb = im.getpixel((px, py))
+                best = max(best, abs(pr - bg[0]), abs(pg - bg[1]), abs(pb - bg[2]))
+        return best
+
+    # Wrongly normalized [334, 660] would land at (407, 1790) instead of (334, 660).
+    click_bytes = draw_action_overlay_on_image(
+        raw_bytes,
+        "click",
+        {"coordinates": [334, 660], "coordinate_space": "pixel"},
+    )
+    assert _max_diff(click_bytes, 334, 660) > 100
+    assert _max_diff(click_bytes, 407, 1790) < 20
+
+    seq_bytes = draw_action_overlay_on_image(
+        raw_bytes,
+        "click_sequence",
+        {"sequence": [[334, 660], [500, 900]], "coordinate_space": "pixel"},
+    )
+    assert _max_diff(seq_bytes, 334, 660) > 100
+    assert _max_diff(seq_bytes, 407, 1790) < 20
+
+    swipe_bytes = draw_action_overlay_on_image(
+        raw_bytes,
+        "swipe",
+        {"start": [334, 660], "end": [334, 900], "coordinate_space": "pixel"},
+    )
+    assert _max_diff(swipe_bytes, 334, 660) > 100
+    assert _max_diff(swipe_bytes, 407, 1790) < 20
+
+    wrapped_bytes = overlay_action_on_screenshot(
+        raw_bytes,
+        {
+            "action": "tap",
+            "coordinates": [334, 660],
+            "coordinate_space": "pixel",
+        },
+    )
+    assert wrapped_bytes is not None
+    assert _max_diff(wrapped_bytes, 334, 660) > 100
+    assert _max_diff(wrapped_bytes, 407, 1790) < 20

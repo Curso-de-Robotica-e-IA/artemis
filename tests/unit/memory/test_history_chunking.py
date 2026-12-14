@@ -1942,6 +1942,68 @@ def test_compression_trace_carries_a_plain_language_phase_on_every_path():
     assert all(t["payload"]["args"]["phase"] in COMPRESSION_PHASES for t in engine.traces)
 
 
+@pytest.mark.asyncio
+async def test_flush_announces_held_for_late_capsules_with_and_without_base_tokens():
+    """Capsules completing during flush emit phase='ready', note='held' without TypeError."""
+    steps = [_step(i) for i in range(1, 10)]
+
+    # Case 1: measured _last_base_tokens recorded before flush (below start_ratio).
+    meter = {"value": 28_000}
+    ledger1, chunker1, engine1, capsule1 = _make(steps, min_active=2, meter=lambda: meter["value"])
+    _run_turns(ledger1, chunker1, 1, 7, _hashes(4))
+    chunk1 = chunker1.awaiting_chunks[0]
+    capsule1.resolve(chunk1.capsule_key, _capsule(1, 4))
+    await chunker1.flush()
+    held1 = [t for t in engine1.traces if t["trace_id"] == chunk1.trace_id][-1]
+    assert held1["status"] == "running"
+    assert held1["payload"]["args"]["phase"] == "ready"
+    assert held1["payload"]["args"]["note"] == "held"
+    assert held1["payload"]["args"]["context_tokens"] == 28_000
+
+    # Case 2: _last_base_tokens is None -> no TypeError and no synthetic 0 context_tokens.
+    ledger2, chunker2, engine2, capsule2 = _make(steps, min_active=2, meter=lambda: None)
+    _run_turns(ledger2, chunker2, 1, 7, _hashes(4))
+    chunk2 = chunker2.awaiting_chunks[0]
+    chunker2._last_base_tokens = None
+    capsule2.resolve(chunk2.capsule_key, _capsule(1, 4))
+    await chunker2.flush()
+    held2 = [t for t in engine2.traces if t["trace_id"] == chunk2.trace_id][-1]
+    assert held2["status"] == "running"
+    assert held2["payload"]["args"]["phase"] == "ready"
+    assert held2["payload"]["args"]["note"] == "held"
+    assert "context_tokens" not in held2["payload"]["args"]
+
+
+@pytest.mark.asyncio
+async def test_context_flush_memory_is_idempotent():
+    """Calling context.flush_memory() before __aexit__ drains once and skips duplicate flush."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from artemis.context import ArtemisContext, DeviceContext, DevicePlatform
+
+    ctx = ArtemisContext(
+        device=DeviceContext(
+            host_platform="LINUX",
+            mobile_platform=DevicePlatform.ANDROID,
+            device_id="dummy",
+            device_width=1080,
+            device_height=2400,
+        )
+    )
+    step_mem = SimpleNamespace(flush=AsyncMock())
+    chunker = SimpleNamespace(flush=AsyncMock())
+    ctx.step_memory = step_mem
+    ctx.transcript_ledger = SimpleNamespace(chunker=chunker)
+
+    async with ctx:
+        await ctx.flush_memory()
+        await ctx.flush_memory()
+
+    step_mem.flush.assert_awaited_once_with()
+    chunker.flush.assert_awaited_once_with()
+
+
 # ---------------------------------------------------------------------------
 # Band ① note-linkage machine check
 # ---------------------------------------------------------------------------

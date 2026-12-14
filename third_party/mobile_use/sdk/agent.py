@@ -220,9 +220,7 @@ class AgentBase:
 
         device_id = self._device_context.device_id
         touch_url = getattr(settings, "ARTEMIS_TOUCH_API_URL", "http://127.0.0.1:11431")
-        device_timeout_s = float(
-            getattr(settings, "ARTEMIS_TOUCH_API_DEVICE_TIMEOUT_S", 300.0)
-        )
+        device_timeout_s = float(getattr(settings, "ARTEMIS_TOUCH_API_DEVICE_TIMEOUT_S", 300.0))
         publish_startup_progress(
             "touch_api_device",
             f"Connecting Touch API to device '{device_id}' ({touch_url}/device)...",
@@ -642,8 +640,7 @@ class AgentBase:
                             if status == "completed":
                                 logger.info(f"✅ Automation '{task_name}' is success ✅")
                                 await task.finalize(content=output, state=last_state_snapshot)
-                                if context.data_engine:
-                                    context.data_engine.end_session("completed")
+                                await self._flush_and_end_session(context, "completed")
                             else:
                                 err = (
                                     f"[{task_name}] FlashRunner failed:"
@@ -655,8 +652,7 @@ class AgentBase:
                                     state=last_state_snapshot,
                                     error=err,
                                 )
-                                if context.data_engine:
-                                    context.data_engine.end_session("failed")
+                                await self._flush_and_end_session(context, "failed")
                             return output
                         else:
                             logger.info(f"[{task_name}] Invoking graph with input: {graph_input}")
@@ -696,8 +692,7 @@ class AgentBase:
                                     state=last_state_snapshot,
                                     error=err,
                                 )
-                                if context.data_engine:
-                                    context.data_engine.end_session("failed")
+                                await self._flush_and_end_session(context, "failed")
                                 return None
 
                             output = await self._extract_output(
@@ -732,8 +727,7 @@ class AgentBase:
                                     state=last_state_snapshot,
                                     error=err,
                                 )
-                                if context.data_engine:
-                                    context.data_engine.end_session("failed")
+                                await self._flush_and_end_session(context, "failed")
                                 return output
 
                             if tests_failed > 0:
@@ -745,8 +739,7 @@ class AgentBase:
                             else:
                                 logger.info(f"✅ Automation '{task_name}' is success ✅")
                             await task.finalize(content=output, state=last_state_snapshot)
-                            if context.data_engine:
-                                context.data_engine.end_session("completed")
+                            await self._flush_and_end_session(context, "completed")
 
                             return output
                     finally:
@@ -943,17 +936,23 @@ class AgentBase:
             traces_output_path.mkdir(parents=True, exist_ok=True)
         return task_name
 
-    async def _finalize_tracing(self, task: Task, context: ArtemisContext):
+    async def _flush_and_end_session(self, context: ArtemisContext, status: str) -> None:
+        if callable(getattr(context, "flush_memory", None)):
+            await context.flush_memory()
         if context.data_engine:
             pending_tasks = list(getattr(context.data_engine, "_pending_tasks", ()))
             if pending_tasks:
                 await asyncio.gather(*pending_tasks, return_exceptions=True)
+            context.data_engine.end_session(status)
+
+    async def _finalize_tracing(self, task: Task, context: ArtemisContext):
+        if context.data_engine:
             session_status = "completed"
             if task.status == "failed":
                 session_status = "failed"
             elif task.status == "cancelled":
                 session_status = "cancelled"
-            context.data_engine.end_session(status=session_status)
+            await self._flush_and_end_session(context, session_status)
 
         exec_setup_ctx = context.execution_setup
         if not exec_setup_ctx:
@@ -1014,7 +1013,9 @@ class AgentBase:
                             encoding="utf-8",
                         )
             except (OSError, TypeError, ValueError) as exc:
-                logger.debug(f"[{task_name}] Could not export DataEngine steps to steps.json: {exc}")
+                logger.debug(
+                    f"[{task_name}] Could not export DataEngine steps to steps.json: {exc}"
+                )
 
         logger.info(f"[{task_name}] Video created, removing dust...")
         remove_images_from_trace_folder(temp_trace_path)

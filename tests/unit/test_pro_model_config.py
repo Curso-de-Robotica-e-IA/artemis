@@ -170,3 +170,141 @@ def test_chunking_lens_routes_non_google_provider_and_inherits_default():
     assert mgr._model_name == "qwen3.8:27b"
     assert mgr.capsule_service.lens._fallback_provider == "openai"
     assert mgr.capsule_service.lens._fallback_model_name == "gpt-5.4"
+
+
+def test_optional_judge_node_expansion_and_sdk_inheritance():
+    """Optional judge overrides propagate with temperature=0 and preserve flash-lite on Google."""
+    # 1. Explicit non-Google overrides get temperature=0 default on primary and fallback.
+    expanded_ollama = _expand_default_into_nodes(
+        {
+            "default": {
+                "provider": "ollama",
+                "model": "qwen4:35b-a3b",
+                "temperature": 0.4,
+                "fallback": {"provider": "ollama", "model": "qwen4:35b-a3b", "temperature": 0.5},
+            },
+            "nodes": {
+                "planner_validation": {"model": "qwen3:4b"},
+                "validator_pixel_safety_net": {"model": "qwen3:8b"},
+            },
+        }
+    )
+    cfg_ollama = LLMConfig.model_validate(expanded_ollama)
+    pv = cfg_ollama.get_agent("planner_validation")
+    psn = cfg_ollama.get_agent("validator_pixel_safety_net")
+    assert pv.model == "qwen3:4b"
+    assert pv.temperature == 0.0
+    assert pv.fallback.temperature == 0.0
+    assert psn.model == "qwen3:8b"
+    assert psn.temperature == 0.0
+    assert psn.fallback.temperature == 0.0
+
+    # 2. Partial override without model/provider under Google keeps gemini-3.5-flash-lite.
+    expanded_google = _expand_default_into_nodes(
+        {
+            "default": {
+                "provider": "google",
+                "model": "gemini-3.8-flash",
+                "temperature": 0.3,
+                "fallback": {"provider": "google", "model": "gemini-3.7-flash"},
+            },
+            "nodes": {
+                "planner_validation": {"thinking_level": "low"},
+                "validator_pixel_safety_net": {},
+            },
+        }
+    )
+    cfg_google = LLMConfig.model_validate(expanded_google)
+    assert cfg_google.planner_validation is not None
+    assert cfg_google.planner_validation.model == "gemini-3.5-flash-lite"
+    assert cfg_google.planner_validation.temperature == 0.0
+    assert cfg_google.planner_validation.thinking_level == "low"
+    assert cfg_google.validator_pixel_safety_net is None
+    assert cfg_google.get_agent("validator_pixel_safety_net").model == "gemini-3.5-flash-lite"
+
+    # 3. Unconfigured judge nodes inherit non-Google default at temperature=0.
+    cfg_no_override = LLMConfig.model_validate(
+        _expand_default_into_nodes(
+            {
+                "default": {
+                    "provider": "ollama",
+                    "model": "qwen4:35b-a3b",
+                    "temperature": 0.6,
+                    "fallback": {"provider": "ollama", "model": "qwen4:8b", "temperature": 0.5},
+                },
+                "nodes": {},
+            }
+        )
+    )
+    assert cfg_no_override.planner_validation is None
+    inherited_pv = cfg_no_override.get_agent("planner_validation")
+    assert inherited_pv.provider == "ollama"
+    assert inherited_pv.model == "qwen4:35b-a3b"
+    assert inherited_pv.temperature == 0.0
+    assert inherited_pv.fallback.temperature == 0.0
+
+    # 4. SDK-style LLMConfig with default=None falls back to non-Google operator at temperature=0.
+    sdk_dict = cfg_no_override.model_dump()
+    sdk_dict["default"] = None
+    sdk_dict["planner_validation"] = None
+    sdk_dict["validator_pixel_safety_net"] = None
+    cfg_sdk = LLMConfig.model_validate(sdk_dict)
+    sdk_pv = cfg_sdk.get_agent("planner_validation")
+    assert sdk_pv.provider == "ollama"
+    assert sdk_pv.model == "qwen4:35b-a3b"
+    assert sdk_pv.temperature == 0.0
+    assert sdk_pv.fallback.temperature == 0.0
+
+
+def test_execution_check_node_records_planner_validation_error_without_approving(
+    monkeypatch, tmp_path: Path
+):
+    """status='error' from planner_validation logs warning and sets metadata without approving."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from artemis.graph.graph import execution_check_node
+    from artemis.graph.state import State
+
+    monkeypatch.setenv("ARTEMIS_STRICT_STATE", "1")
+    state = State.initial("Check settings")
+    state.latest_ui_hierarchy = []
+    state.operator_raw_data = {
+        "screenshot_b64": "",
+        "xml_hierarchy": [],
+        "ocr_results": None,
+        "width": 1080,
+        "height": 2400,
+    }
+
+    async def _err_task():
+        return {"status": "error", "feedback": "Validation failed with error: missing key"}
+
+    recorded_steps: list[dict] = []
+    mock_engine = MagicMock()
+    mock_engine.base_dir = tmp_path
+    mock_engine.record_step.side_effect = lambda **kw: recorded_steps.append(kw) or "step-1"
+
+    ctx = MagicMock()
+    ctx.data_engine = mock_engine
+    ctx.pending_checkpoints = []
+    ctx.checkpoint_tasks = {}
+    ctx.pending_validated_plan = "new-plan"
+    ctx.last_validated_plan = "old-plan"
+    ctx.transcript_ledger = None
+
+    async def _run():
+        ctx.planner_task = asyncio.create_task(_err_task())
+        with patch("artemis.graph.graph.logger") as mock_logger:
+            update = await execution_check_node(state, ctx)
+        return update, mock_logger
+
+    update, mock_logger = asyncio.run(_run())
+    assert update["operator_feedback"] is None
+    assert recorded_steps, f"record_step not called; errors={mock_logger.error.call_args_list}"
+    assert recorded_steps[0]["extra_metadata"]["planner_validation_error"] is True
+    assert "planner_flagged" not in recorded_steps[0]["extra_metadata"]
+    info_msgs = [str(c.args[0]) for c in mock_logger.info.call_args_list if c.args]
+    assert not any("approved" in msg.lower() for msg in info_msgs)
+    warn_msgs = [str(c.args[0]) for c in mock_logger.warning.call_args_list if c.args]
+    assert any("errored" in msg.lower() for msg in warn_msgs)

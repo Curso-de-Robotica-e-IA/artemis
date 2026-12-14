@@ -90,7 +90,7 @@ async def invoke_tool_with_injection(
 
         trace_id = uuid.uuid4()
         parent_id = CURRENT_TRACE_ID.get()
-        token = CURRENT_TRACE_ID.set(trace_id)
+        token = CURRENT_TRACE_ID.set(trace_id) if record_trace else None
         start_time = time.time()
 
         live_engine = getattr(engine_mod, "_CURRENT_DATA_ENGINE", None)
@@ -152,7 +152,8 @@ async def invoke_tool_with_injection(
                     step_id=step_id,
                     trace_id=trace_id,
                 )
-            CURRENT_TRACE_ID.reset(token)
+            if token is not None:
+                CURRENT_TRACE_ID.reset(token)
     else:
         # Fallback to ainvoke if no direct func available; tools that declare
         # a "state" argument still receive the graph state.
