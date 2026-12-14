@@ -58,6 +58,10 @@ def _reset_persistent_physical_camera(monkeypatch):
     monkeypatch.setenv("USE_PHYSICAL_CAMERA", "false")
     monkeypatch.setenv("USE_ARUCO_CROP", "false")
     monkeypatch.setenv("PHYSICAL_CAMERA_ROTATION", "0")
+    monkeypatch.delenv("PHYSICAL_CAMERA_WIDTH", raising=False)
+    monkeypatch.delenv("PHYSICAL_CAMERA_HEIGHT", raising=False)
+    monkeypatch.delenv("PHYSICAL_CAMERA_FPS", raising=False)
+    monkeypatch.delenv("PHYSICAL_CAMERA_FOURCC", raising=False)
     monkeypatch.delenv("RFNIT_PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("DISABLE_ADB_LAUNCH_APP", raising=False)
@@ -69,6 +73,10 @@ def _reset_persistent_physical_camera(monkeypatch):
     monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", False)
     monkeypatch.setattr(settings, "USE_ARUCO_CROP", False)
     monkeypatch.setattr(settings, "PHYSICAL_CAMERA_ROTATION", 0)
+    monkeypatch.setattr(settings, "PHYSICAL_CAMERA_WIDTH", None)
+    monkeypatch.setattr(settings, "PHYSICAL_CAMERA_HEIGHT", None)
+    monkeypatch.setattr(settings, "PHYSICAL_CAMERA_FPS", None)
+    monkeypatch.setattr(settings, "PHYSICAL_CAMERA_FOURCC", None)
     monkeypatch.setattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
     monkeypatch.setattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
     monkeypatch.setattr(settings, "PHYSICAL_CAMERA_FLUSH_FRAMES", touch_server._CAMERA_FLUSH_FRAMES)
@@ -1618,3 +1626,316 @@ def test_detect_aruco_jig_cli_rotate_flag(tmp_path: Path, monkeypatch, capsys):
     )
     assert exit_code_env == 0
     assert "PHYSICAL_CAMERA_ROTATION=90" in capsys.readouterr().out
+
+
+def test_physical_camera_capture_settings_validation(monkeypatch, tmp_path: Path):
+    for key in (
+        "PHYSICAL_CAMERA_WIDTH",
+        "PHYSICAL_CAMERA_HEIGHT",
+        "PHYSICAL_CAMERA_FPS",
+        "PHYSICAL_CAMERA_FOURCC",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    with monkeypatch.context() as m:
+        m.chdir(tmp_path)
+        default_settings = Settings()
+        assert default_settings.PHYSICAL_CAMERA_WIDTH is None
+        assert default_settings.PHYSICAL_CAMERA_HEIGHT is None
+        assert default_settings.PHYSICAL_CAMERA_FPS is None
+        assert default_settings.PHYSICAL_CAMERA_FOURCC is None
+
+        valid_int_cases: tuple[tuple[object, int | None], ...] = (
+            (None, None),
+            ("", None),
+            ('""', None),
+            (1920, 1920),
+            ("1080", 1080),
+            (" 30 ", 30),
+            ('"60"', 60),
+        )
+        for field_name in (
+            "PHYSICAL_CAMERA_WIDTH",
+            "PHYSICAL_CAMERA_HEIGHT",
+            "PHYSICAL_CAMERA_FPS",
+        ):
+            for raw_val, expected in valid_int_cases:
+                cfg = Settings.model_validate({field_name: raw_val})
+                assert getattr(cfg, field_name) == expected
+
+            for invalid_val in (0, -1, "0", "-30", "1920.5", "abc", True, False):
+                with pytest.raises(ValidationError, match=field_name):
+                    Settings.model_validate({field_name: invalid_val})
+
+        valid_fourcc_cases: tuple[tuple[object, str | None], ...] = (
+            (None, None),
+            ("", None),
+            ("  ", None),
+            ("MJPG", "MJPG"),
+            (" YUY2 ", "YUY2"),
+            ('"NV12"', "NV12"),
+        )
+        for raw_val, expected in valid_fourcc_cases:
+            cfg = Settings.model_validate({"PHYSICAL_CAMERA_FOURCC": raw_val})
+            assert cfg.PHYSICAL_CAMERA_FOURCC == expected
+
+        for invalid_fourcc in ("MJP", "MJPEG", 1234, True, "MJPé"):
+            with pytest.raises(ValidationError, match="PHYSICAL_CAMERA_FOURCC"):
+                Settings.model_validate({"PHYSICAL_CAMERA_FOURCC": invalid_fourcc})
+
+
+@pytest.mark.asyncio
+async def test_physical_camera_capture_unset_preserves_default_behavior(touch_app, monkeypatch):
+    monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
+    monkeypatch.setenv("PHYSICAL_CAMERA_INDEX", "1")
+    jpeg_bytes = _encode_test_image(960, 540, "JPEG")
+    fake_frame = MagicMock(shape=(540, 960, 3), size=540 * 960 * 3)
+    fake_cap = MagicMock()
+    fake_cap.isOpened.return_value = True
+    fake_cap.grab.return_value = True
+    fake_cap.read.return_value = (True, fake_frame)
+
+    async with _make_client(touch_app) as http_client:
+        with (
+            patch(
+                "artemis.interfaces.touch_api.server._capture_adb_screenshot",
+                new=AsyncMock(),
+            ) as mock_adb,
+            patch(
+                "artemis.interfaces.touch_api.server._camera_capture_backends",
+                return_value=[("MSMF", 1400)],
+            ),
+            patch(
+                "artemis.interfaces.touch_api.server.cv2.VideoCapture",
+                return_value=fake_cap,
+            ),
+            patch(
+                "artemis.interfaces.touch_api.server.cv2.imencode",
+                return_value=(True, jpeg_bytes),
+            ),
+        ):
+            resp = await http_client.get("/screenshot")
+            assert resp.status_code == 200
+            assert resp.json()["ok"] is True
+            assert fake_cap.set.call_args_list == [call(cv2.CAP_PROP_BUFFERSIZE, 1)]
+            assert mock_adb.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_physical_camera_capture_applies_resolution_fps_and_optional_fourcc_and_logs_negotiated(
+    touch_app, monkeypatch
+):
+    monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
+    monkeypatch.setenv("PHYSICAL_CAMERA_INDEX", "1")
+    monkeypatch.setenv("PHYSICAL_CAMERA_WIDTH", "1920")
+    monkeypatch.setenv("PHYSICAL_CAMERA_HEIGHT", "1080")
+    monkeypatch.setenv("PHYSICAL_CAMERA_FPS", "30")
+    monkeypatch.delenv("PHYSICAL_CAMERA_FOURCC", raising=False)
+
+    jpeg_bytes = _encode_test_image(1920, 1080, "JPEG")
+    fake_frame = MagicMock(shape=(1080, 1920, 3), size=1080 * 1920 * 3)
+    yuy2_code = float(cv2.VideoWriter_fourcc(*"YUY2"))
+    mjpg_code = float(cv2.VideoWriter_fourcc(*"MJPG"))
+
+    def _make_cap(fourcc_code: float) -> MagicMock:
+        cap = MagicMock()
+        cap.isOpened.return_value = True
+        cap.grab.return_value = True
+        cap.read.return_value = (True, fake_frame)
+        cap.get.side_effect = lambda prop: {
+            cv2.CAP_PROP_FRAME_WIDTH: 1920.0,
+            cv2.CAP_PROP_FRAME_HEIGHT: 1080.0,
+            cv2.CAP_PROP_FPS: 30.0,
+            cv2.CAP_PROP_FOURCC: fourcc_code,
+        }.get(prop, 0.0)
+        return cap
+
+    cap_native = _make_cap(yuy2_code)
+    cap_mjpg = _make_cap(mjpg_code)
+
+    async with _make_client(touch_app) as http_client:
+        with (
+            patch(
+                "artemis.interfaces.touch_api.server._capture_adb_screenshot",
+                new=AsyncMock(),
+            ) as mock_adb,
+            patch(
+                "artemis.interfaces.touch_api.server._camera_capture_backends",
+                return_value=[("MSMF", 1400)],
+            ),
+            patch(
+                "artemis.interfaces.touch_api.server.cv2.VideoCapture",
+                side_effect=[cap_native, cap_mjpg],
+            ),
+            patch(
+                "artemis.interfaces.touch_api.server.cv2.imencode",
+                return_value=(True, jpeg_bytes),
+            ),
+            patch.object(touch_server.logger, "info") as mock_log_info,
+        ):
+            r1 = await http_client.get("/screenshot")
+            assert r1.status_code == 200
+            assert cap_native.set.call_args_list == [
+                call(cv2.CAP_PROP_BUFFERSIZE, 1),
+                call(cv2.CAP_PROP_FRAME_WIDTH, 1920),
+                call(cv2.CAP_PROP_FRAME_HEIGHT, 1080),
+                call(cv2.CAP_PROP_FPS, 30),
+            ]
+            logged_messages = [str(c.args[0]) for c in mock_log_info.call_args_list if c.args]
+            assert any(
+                "requested=1920x1080@30fps" in msg
+                and "negotiated=1920x1080@30fps fourcc=YUY2" in msg
+                for msg in logged_messages
+            )
+
+            mock_log_info.reset_mock()
+            monkeypatch.setenv("PHYSICAL_CAMERA_FOURCC", "MJPG")
+            r2 = await http_client.get("/screenshot")
+            assert r2.status_code == 200
+            assert cap_mjpg.set.call_args_list == [
+                call(cv2.CAP_PROP_BUFFERSIZE, 1),
+                call(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG")),
+                call(cv2.CAP_PROP_FRAME_WIDTH, 1920),
+                call(cv2.CAP_PROP_FRAME_HEIGHT, 1080),
+                call(cv2.CAP_PROP_FPS, 30),
+            ]
+            logged_messages_2 = [str(c.args[0]) for c in mock_log_info.call_args_list if c.args]
+            assert any(
+                "requested=1920x1080@30fps fourcc=MJPG" in msg
+                and "negotiated=1920x1080@30fps fourcc=MJPG" in msg
+                for msg in logged_messages_2
+            )
+            assert mock_adb.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_physical_camera_capture_invalid_env_returns_500_without_adb_fallback(
+    touch_app, monkeypatch
+):
+    monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
+    invalid_cases = (
+        ("PHYSICAL_CAMERA_WIDTH", "0"),
+        ("PHYSICAL_CAMERA_WIDTH", "wide"),
+        ("PHYSICAL_CAMERA_HEIGHT", "-1080"),
+        ("PHYSICAL_CAMERA_FPS", "0"),
+        ("PHYSICAL_CAMERA_FOURCC", "MJPEG"),
+    )
+
+    async with _make_client(touch_app) as http_client:
+        with (
+            patch(
+                "artemis.interfaces.touch_api.server._capture_adb_screenshot",
+                new=AsyncMock(),
+            ) as mock_adb,
+            patch("artemis.interfaces.touch_api.server.cv2.VideoCapture") as mock_cap,
+        ):
+            for env_key, invalid_val in invalid_cases:
+                for k in (
+                    "PHYSICAL_CAMERA_WIDTH",
+                    "PHYSICAL_CAMERA_HEIGHT",
+                    "PHYSICAL_CAMERA_FPS",
+                    "PHYSICAL_CAMERA_FOURCC",
+                ):
+                    monkeypatch.delenv(k, raising=False)
+                monkeypatch.setenv(env_key, invalid_val)
+                resp = await http_client.get("/screenshot")
+                assert resp.status_code == 500
+                data = resp.json()
+                assert data["ok"] is False
+                assert data["image_base64"] is None
+                assert env_key in (data["error"] or "")
+            assert mock_adb.await_count == 0
+            mock_cap.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_physical_camera_capture_config_change_reopens_handle_and_hot_reloads_dotenv(
+    touch_app, monkeypatch, tmp_path: Path
+):
+    dotenv_file = tmp_path / ".env"
+    dotenv_file.write_text(
+        "\n".join(
+            [
+                "USE_PHYSICAL_CAMERA=true",
+                "PHYSICAL_CAMERA_INDEX=1",
+                "PHYSICAL_CAMERA_WIDTH=1920",
+                "PHYSICAL_CAMERA_HEIGHT=1080",
+                "PHYSICAL_CAMERA_FPS=30",
+                "PHYSICAL_CAMERA_FOURCC=MJPG",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(touch_server, "_camera_dotenv_candidates", lambda: [dotenv_file])
+    monkeypatch.setattr(touch_server, "PROCESS_ENV_KEYS", frozenset())
+    monkeypatch.setattr(touch_server, "_DOTENV_MTIMES", {})
+    monkeypatch.setattr(touch_server, "_DOTENV_LOADED_CAMERA_KEYS", set())
+    for key in touch_server._CAMERA_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+
+    cfg1 = touch_server._physical_camera_capture_config()
+    assert cfg1 == touch_server._PhysicalCameraCaptureConfig(
+        width=1920, height=1080, fps=30, fourcc="MJPG"
+    )
+
+    stat_before = dotenv_file.stat()
+    dotenv_file.write_text(
+        "USE_PHYSICAL_CAMERA=true\nPHYSICAL_CAMERA_INDEX=1\nPHYSICAL_CAMERA_WIDTH=1280\n",
+        encoding="utf-8",
+    )
+    os.utime(dotenv_file, ns=(stat_before.st_atime_ns, stat_before.st_mtime_ns + 1_000_000_000))
+    cfg2 = touch_server._physical_camera_capture_config()
+    assert cfg2 == touch_server._PhysicalCameraCaptureConfig(
+        width=1280, height=None, fps=None, fourcc=None
+    )
+
+    # Changing capture properties between /screenshot requests must release and reopen the handle.
+    monkeypatch.setattr(touch_server, "PROCESS_ENV_KEYS", frozenset(touch_server._CAMERA_ENV_KEYS))
+    monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
+    monkeypatch.setenv("PHYSICAL_CAMERA_INDEX", "1")
+    monkeypatch.setenv("PHYSICAL_CAMERA_WIDTH", "1280")
+    monkeypatch.setenv("PHYSICAL_CAMERA_HEIGHT", "720")
+    monkeypatch.setenv("PHYSICAL_CAMERA_FPS", "30")
+    monkeypatch.delenv("PHYSICAL_CAMERA_FOURCC", raising=False)
+
+    jpeg_bytes = _encode_test_image(1280, 720, "JPEG")
+    fake_frame = MagicMock(shape=(720, 1280, 3), size=720 * 1280 * 3)
+    cap1 = MagicMock()
+    cap1.isOpened.return_value = True
+    cap1.grab.return_value = True
+    cap1.read.return_value = (True, fake_frame)
+    cap2 = MagicMock()
+    cap2.isOpened.return_value = True
+    cap2.grab.return_value = True
+    cap2.read.return_value = (True, fake_frame)
+
+    async with _make_client(touch_app) as http_client:
+        with (
+            patch(
+                "artemis.interfaces.touch_api.server._camera_capture_backends",
+                return_value=[("MSMF", 1400)],
+            ),
+            patch(
+                "artemis.interfaces.touch_api.server.cv2.VideoCapture",
+                side_effect=[cap1, cap2],
+            ) as mock_cap_cls,
+            patch(
+                "artemis.interfaces.touch_api.server.cv2.imencode",
+                return_value=(True, jpeg_bytes),
+            ),
+        ):
+            r1 = await http_client.get("/screenshot")
+            assert r1.status_code == 200
+            cap1.release.assert_not_called()
+
+            monkeypatch.setenv("PHYSICAL_CAMERA_WIDTH", "1920")
+            monkeypatch.setenv("PHYSICAL_CAMERA_HEIGHT", "1080")
+            r2 = await http_client.get("/screenshot")
+            assert r2.status_code == 200
+            cap1.release.assert_called_once()
+            cap2.release.assert_not_called()
+            assert mock_cap_cls.call_args_list == [call(1, 1400), call(1, 1400)]
+            assert call(cv2.CAP_PROP_FRAME_WIDTH, 1920) in cap2.set.call_args_list
+            assert call(cv2.CAP_PROP_FRAME_HEIGHT, 1080) in cap2.set.call_args_list

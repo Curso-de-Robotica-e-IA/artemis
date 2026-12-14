@@ -257,6 +257,86 @@ class Settings(BaseSettings):
             )
         return angle
 
+    PHYSICAL_CAMERA_WIDTH: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Optional OpenCV capture frame width in pixels (CAP_PROP_FRAME_WIDTH) when "
+            "USE_PHYSICAL_CAMERA=true. Unset (None) preserves backend default."
+        ),
+    )
+    PHYSICAL_CAMERA_HEIGHT: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Optional OpenCV capture frame height in pixels (CAP_PROP_FRAME_HEIGHT) when "
+            "USE_PHYSICAL_CAMERA=true. Unset (None) preserves backend default."
+        ),
+    )
+    PHYSICAL_CAMERA_FPS: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Optional OpenCV capture frame rate (CAP_PROP_FPS) when "
+            "USE_PHYSICAL_CAMERA=true. Unset (None) preserves backend default."
+        ),
+    )
+    PHYSICAL_CAMERA_FOURCC: str | None = Field(
+        default=None,
+        description=(
+            "Optional 4-character ASCII FOURCC code (CAP_PROP_FOURCC, e.g., MJPG, YUY2, NV12) "
+            "when USE_PHYSICAL_CAMERA=true. Unset (None) lets the camera use its native format."
+        ),
+    )
+
+    @field_validator(
+        "PHYSICAL_CAMERA_WIDTH",
+        "PHYSICAL_CAMERA_HEIGHT",
+        "PHYSICAL_CAMERA_FPS",
+        mode="before",
+    )
+    @classmethod
+    def _parse_optional_positive_camera_int(cls, v: object, info: ValidationInfo) -> int | None:
+        if v is None:
+            return None
+        if isinstance(v, bool):
+            raise ValueError(f"Invalid {info.field_name}; expected a positive integer.")
+        if isinstance(v, int):
+            value = v
+        else:
+            cleaned = str(v).strip().strip("\"'")
+            if not cleaned:
+                return None
+            try:
+                value = int(cleaned)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid {info.field_name}={v!r}; expected a positive integer."
+                ) from exc
+        if value <= 0:
+            raise ValueError(f"Invalid {info.field_name}={value}; expected a positive integer.")
+        return value
+
+    @field_validator("PHYSICAL_CAMERA_FOURCC", mode="before")
+    @classmethod
+    def _parse_optional_camera_fourcc(cls, v: object) -> str | None:
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            raise ValueError(
+                f"Invalid PHYSICAL_CAMERA_FOURCC={v!r}; "
+                "expected a 4-character ASCII string (e.g., MJPG, YUY2, NV12)."
+            )
+        cleaned = v.strip().strip("\"'")
+        if not cleaned:
+            return None
+        if len(cleaned) != 4 or not cleaned.isascii():
+            raise ValueError(
+                f"Invalid PHYSICAL_CAMERA_FOURCC={v!r}; "
+                "expected a 4-character ASCII string (e.g., MJPG, YUY2, NV12)."
+            )
+        return cleaned
+
     USE_ARUCO_CROP: bool = Field(
         default=False,
         description=(

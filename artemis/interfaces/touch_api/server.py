@@ -19,6 +19,7 @@ import atexit
 import base64
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from io import BytesIO
 import json
 import os
@@ -85,12 +86,17 @@ _MIN_DRAIN_READS = 5
 _PERSISTENT_CAMERA_CAP: Any = None
 _PERSISTENT_CAMERA_INDEX: int | None = None
 _PERSISTENT_CAMERA_BACKEND: str | None = None
+_PERSISTENT_CAMERA_CAPTURE_CONFIG: "_PhysicalCameraCaptureConfig | None" = None
 _LAST_CAMERA_ROTATION: int | None = None
 _ARUCO_CROPPER = ArucoScreenCropper()
 _CAMERA_ENV_DEFAULTS: dict[str, Any] = {
     "USE_PHYSICAL_CAMERA": False,
     "PHYSICAL_CAMERA_INDEX": 0,
     "PHYSICAL_CAMERA_ROTATION": 0,
+    "PHYSICAL_CAMERA_WIDTH": None,
+    "PHYSICAL_CAMERA_HEIGHT": None,
+    "PHYSICAL_CAMERA_FPS": None,
+    "PHYSICAL_CAMERA_FOURCC": None,
     "PHYSICAL_CAMERA_FLUSH_FRAMES": _CAMERA_FLUSH_FRAMES,
     "PHYSICAL_CAMERA_DRAIN_MS": _CAMERA_DRAIN_MS,
     "PHYSICAL_CAMERA_SETTLE_MS": _CAMERA_SETTLE_MS,
@@ -461,6 +467,204 @@ def _rotate_frame_clockwise(frame: Any, degrees: int) -> Any:
     return cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
 
 
+@dataclass(frozen=True)
+class _PhysicalCameraCaptureConfig:
+    """Optional OpenCV VideoCapture properties requested for physical camera capture."""
+
+    width: int | None = None
+    height: int | None = None
+    fps: int | None = None
+    fourcc: str | None = None
+
+    @property
+    def is_configured(self) -> bool:
+        return (
+            self.width is not None
+            or self.height is not None
+            or self.fps is not None
+            or self.fourcc is not None
+        )
+
+
+def _read_optional_positive_camera_int(key: str) -> int | None:
+    raw = os.environ.get(key)
+    if raw is not None:
+        cleaned = raw.strip().strip("\"'")
+        if not cleaned:
+            return None
+        try:
+            value = int(cleaned)
+        except ValueError as exc:
+            raise ValueError(f"Invalid {key}={raw!r}; expected a positive integer.") from exc
+        if value <= 0:
+            raise ValueError(f"Invalid {key}={value}; expected a positive integer.")
+        return value
+    configured = getattr(settings, key, None)
+    if configured is None:
+        return None
+    if isinstance(configured, bool):
+        raise ValueError(f"Invalid {key}; expected a positive integer.")
+    try:
+        value = int(configured)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid {key}={configured!r}; expected a positive integer.") from exc
+    if value <= 0:
+        raise ValueError(f"Invalid {key}={value}; expected a positive integer.")
+    return value
+
+
+def _read_optional_camera_fourcc() -> str | None:
+    raw = os.environ.get("PHYSICAL_CAMERA_FOURCC")
+    if raw is not None:
+        cleaned = raw.strip().strip("\"'")
+        if not cleaned:
+            return None
+        if len(cleaned) != 4 or not cleaned.isascii():
+            raise ValueError(
+                f"Invalid PHYSICAL_CAMERA_FOURCC={raw!r}; "
+                "expected a 4-character ASCII string (e.g., MJPG, YUY2, NV12)."
+            )
+        return cleaned
+    configured = getattr(settings, "PHYSICAL_CAMERA_FOURCC", None)
+    if configured is None:
+        return None
+    if not isinstance(configured, str):
+        raise ValueError(
+            f"Invalid PHYSICAL_CAMERA_FOURCC={configured!r}; "
+            "expected a 4-character ASCII string (e.g., MJPG, YUY2, NV12)."
+        )
+    cleaned = configured.strip().strip("\"'")
+    if not cleaned:
+        return None
+    if len(cleaned) != 4 or not cleaned.isascii():
+        raise ValueError(
+            f"Invalid PHYSICAL_CAMERA_FOURCC={configured!r}; "
+            "expected a 4-character ASCII string (e.g., MJPG, YUY2, NV12)."
+        )
+    return cleaned
+
+
+def _physical_camera_capture_config() -> _PhysicalCameraCaptureConfig:
+    """Resolves optional physical camera capture resolution, FPS, and FOURCC from env/settings."""
+    _refresh_camera_env_from_dotenv()
+    return _PhysicalCameraCaptureConfig(
+        width=_read_optional_positive_camera_int("PHYSICAL_CAMERA_WIDTH"),
+        height=_read_optional_positive_camera_int("PHYSICAL_CAMERA_HEIGHT"),
+        fps=_read_optional_positive_camera_int("PHYSICAL_CAMERA_FPS"),
+        fourcc=_read_optional_camera_fourcc(),
+    )
+
+
+def _safe_cap_get_number(cap: Any, prop_id: int) -> float | None:
+    try:
+        val = cap.get(prop_id)
+    except (cv2.error, AttributeError, TypeError, ValueError):
+        return None
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    return float(val)
+
+
+def _decode_fourcc(value: float | None) -> str | None:
+    if value is None:
+        return None
+    code = int(round(value))
+    if code <= 0:
+        return None
+    chars = [chr((code >> (8 * idx)) & 0xFF) for idx in range(4)]
+    if all(32 <= ord(ch) <= 126 for ch in chars):
+        return "".join(chars)
+    return None
+
+
+def _format_capture_summary(
+    width: int | None,
+    height: int | None,
+    fps: int | float | None,
+    fourcc: str | None,
+) -> str:
+    if width is not None and height is not None:
+        res = f"{width}x{height}"
+    elif width is not None:
+        res = f"width={width}"
+    elif height is not None:
+        res = f"height={height}"
+    else:
+        res = ""
+
+    if fps is not None:
+        fps_display: int | float = (
+            int(fps) if isinstance(fps, int) or float(fps).is_integer() else fps
+        )
+        res = f"{res}@{fps_display}fps" if res else f"{fps_display}fps"
+
+    parts = [res] if res else []
+    if fourcc:
+        parts.append(f"fourcc={fourcc}")
+    return " ".join(parts) if parts else "unknown"
+
+
+def _apply_camera_capture_config(
+    cap: Any,
+    capture_config: _PhysicalCameraCaptureConfig,
+    *,
+    camera_index: int,
+    backend_name: str,
+) -> None:
+    """Applies optional FOURCC, resolution, and FPS settings and logs negotiated values."""
+    if not capture_config.is_configured:
+        return
+
+    prop_steps: list[tuple[str, int, int | float]] = []
+    if capture_config.fourcc is not None:
+        try:
+            fourcc_code = cv2.VideoWriter_fourcc(*capture_config.fourcc)
+        except (cv2.error, AttributeError, TypeError, ValueError) as exc:
+            logger.warning(
+                f"Failed to encode PHYSICAL_CAMERA_FOURCC={capture_config.fourcc!r} "
+                f"(index {camera_index}, backend {backend_name}): {exc}"
+            )
+        else:
+            prop_steps.append(("CAP_PROP_FOURCC", cv2.CAP_PROP_FOURCC, fourcc_code))
+    if capture_config.width is not None:
+        prop_steps.append(("CAP_PROP_FRAME_WIDTH", cv2.CAP_PROP_FRAME_WIDTH, capture_config.width))
+    if capture_config.height is not None:
+        prop_steps.append(
+            ("CAP_PROP_FRAME_HEIGHT", cv2.CAP_PROP_FRAME_HEIGHT, capture_config.height)
+        )
+    if capture_config.fps is not None:
+        prop_steps.append(("CAP_PROP_FPS", cv2.CAP_PROP_FPS, capture_config.fps))
+
+    for prop_name, prop_id, prop_value in prop_steps:
+        try:
+            cap.set(prop_id, prop_value)
+        except (cv2.error, AttributeError, TypeError, ValueError) as exc:
+            logger.warning(
+                f"Failed to set {prop_name}={prop_value!r} on physical camera "
+                f"(index {camera_index}, backend {backend_name}): {exc}"
+            )
+
+    raw_width = _safe_cap_get_number(cap, cv2.CAP_PROP_FRAME_WIDTH)
+    raw_height = _safe_cap_get_number(cap, cv2.CAP_PROP_FRAME_HEIGHT)
+    raw_fps = _safe_cap_get_number(cap, cv2.CAP_PROP_FPS)
+    neg_width = int(round(raw_width)) if raw_width is not None and raw_width > 0 else None
+    neg_height = int(round(raw_height)) if raw_height is not None and raw_height > 0 else None
+    neg_fps = round(raw_fps, 2) if raw_fps is not None and raw_fps > 0 else None
+    neg_fourcc = _decode_fourcc(_safe_cap_get_number(cap, cv2.CAP_PROP_FOURCC))
+
+    requested_desc = _format_capture_summary(
+        capture_config.width,
+        capture_config.height,
+        capture_config.fps,
+        capture_config.fourcc,
+    )
+    negotiated_desc = _format_capture_summary(neg_width, neg_height, neg_fps, neg_fourcc)
+    logger.info(
+        f"Physical camera (index {camera_index}, backend {backend_name}) capture configured: "
+        f"requested={requested_desc}, negotiated={negotiated_desc}"
+    )
+
+
 def _use_aruco_crop() -> bool:
     """Returns whether ``GET /screenshot`` should rectify and crop via ArUco markers."""
     _refresh_camera_env_from_dotenv()
@@ -640,11 +844,13 @@ def _open_video_capture(camera_index: int, backend: int | None) -> Any:
 
 def _release_persistent_camera_locked() -> None:
     """Releases the cached OpenCV VideoCapture handle (caller holds ``_CAMERA_CAPTURE_LOCK``)."""
-    global _PERSISTENT_CAMERA_CAP, _PERSISTENT_CAMERA_INDEX, _PERSISTENT_CAMERA_BACKEND, _LAST_CAMERA_ROTATION
+    global _PERSISTENT_CAMERA_CAP, _PERSISTENT_CAMERA_INDEX, _PERSISTENT_CAMERA_BACKEND
+    global _PERSISTENT_CAMERA_CAPTURE_CONFIG, _LAST_CAMERA_ROTATION
     cap = _PERSISTENT_CAMERA_CAP
     _PERSISTENT_CAMERA_CAP = None
     _PERSISTENT_CAMERA_INDEX = None
     _PERSISTENT_CAMERA_BACKEND = None
+    _PERSISTENT_CAMERA_CAPTURE_CONFIG = None
     _LAST_CAMERA_ROTATION = None
     _ARUCO_CROPPER.clear()
     if cap is not None:
@@ -677,9 +883,14 @@ def _capture_camera_frame_sync(
     camera_index: int = 0,
     aruco_config: ArucoCropConfig | None = None,
     rotation: int = 0,
+    capture_config: _PhysicalCameraCaptureConfig | None = None,
 ) -> tuple[bytes, tuple[int, int] | None]:
     """Captures a single frame from the physical camera and encodes it as JPEG bytes."""
-    global _PERSISTENT_CAMERA_CAP, _PERSISTENT_CAMERA_INDEX, _PERSISTENT_CAMERA_BACKEND, _LAST_CAMERA_ROTATION
+    global _PERSISTENT_CAMERA_CAP, _PERSISTENT_CAMERA_INDEX, _PERSISTENT_CAMERA_BACKEND
+    global _PERSISTENT_CAMERA_CAPTURE_CONFIG, _LAST_CAMERA_ROTATION
+    effective_capture_config = (
+        capture_config if capture_config is not None else _PhysicalCameraCaptureConfig()
+    )
     if isinstance(rotation, bool) or rotation not in VALID_PHYSICAL_CAMERA_ROTATIONS:
         raise ValueError(
             f"Invalid PHYSICAL_CAMERA_ROTATION={rotation!r}; "
@@ -714,6 +925,13 @@ def _capture_camera_frame_sync(
                 f"Physical camera index changed ({_PERSISTENT_CAMERA_INDEX} -> {camera_index}); "
                 "reopening camera handle."
             )
+            _release_persistent_camera_locked()
+
+        if (
+            _PERSISTENT_CAMERA_CAP is not None
+            and _PERSISTENT_CAMERA_CAPTURE_CONFIG != effective_capture_config
+        ):
+            logger.info("Physical camera capture settings changed; reopening camera handle.")
             _release_persistent_camera_locked()
 
         if _PERSISTENT_CAMERA_CAP is not None:
@@ -767,6 +985,12 @@ def _capture_camera_frame_sync(
                             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                         except (cv2.error, AttributeError, TypeError, ValueError):
                             pass
+                        _apply_camera_capture_config(
+                            cap,
+                            effective_capture_config,
+                            camera_index=camera_index,
+                            backend_name=backend_name,
+                        )
 
                         warmup_frames = 1 if backend_name == "MSMF" else _CAMERA_WARMUP_FRAMES
                         backend_stalled = False
@@ -793,6 +1017,7 @@ def _capture_camera_frame_sync(
                                 _PERSISTENT_CAMERA_CAP = cap
                                 _PERSISTENT_CAMERA_INDEX = camera_index
                                 _PERSISTENT_CAMERA_BACKEND = backend_name
+                                _PERSISTENT_CAMERA_CAPTURE_CONFIG = effective_capture_config
                                 keep_open = True
                                 break
                             if (
@@ -857,12 +1082,19 @@ async def _capture_camera_screenshot(
     camera_index: int = 0,
     aruco_config: ArucoCropConfig | None = None,
     rotation: int = 0,
+    capture_config: _PhysicalCameraCaptureConfig | None = None,
 ) -> tuple[bytes, tuple[int, int] | None]:
     """Captures a single JPEG frame from the physical camera without blocking the event loop."""
     timeout_s = max(15.0, (_physical_camera_drain_ms() / 1000.0) + 10.0)
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(_capture_camera_frame_sync, camera_index, aruco_config, rotation),
+            asyncio.to_thread(
+                _capture_camera_frame_sync,
+                camera_index,
+                aruco_config,
+                rotation,
+                capture_config,
+            ),
             timeout=timeout_s,
         )
     except TimeoutError as exc:
@@ -1063,11 +1295,13 @@ def create_touch_api_app(
             try:
                 camera_index = _physical_camera_index()
                 camera_rotation = _physical_camera_rotation()
+                capture_config = _physical_camera_capture_config()
                 aruco_config = _aruco_crop_config() if _use_aruco_crop() else None
                 raw_bytes, dims = await _capture_camera_screenshot(
                     camera_index=camera_index,
                     aruco_config=aruco_config,
                     rotation=camera_rotation,
+                    capture_config=capture_config,
                 )
             except (cv2.error, RuntimeError, OSError, ValueError, TimeoutError) as exc:
                 logger.error(f"GET /screenshot (physical camera) failed: {exc}")
@@ -1315,7 +1549,13 @@ def main() -> None:
     if use_camera:
         try:
             rotation = _physical_camera_rotation()
+            capture_cfg = _physical_camera_capture_config()
             capture_desc = f"physical_camera (index {_physical_camera_index()}"
+            if capture_cfg.is_configured:
+                capture_desc += (
+                    ", capture="
+                    f"{_format_capture_summary(capture_cfg.width, capture_cfg.height, capture_cfg.fps, capture_cfg.fourcc)}"
+                )
             if rotation:
                 capture_desc += f", rotate={rotation}deg"
             if _use_aruco_crop():
