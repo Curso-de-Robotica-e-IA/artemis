@@ -95,6 +95,202 @@ function Start-LocalAdbServer {
     }
 }
 
+function Get-ConfigValue {
+    param(
+        [Parameter(Mandatory=$true)][string]$Name,
+        [string]$Default = "",
+        [string]$EnvFile = ".env"
+    )
+    $envVal = [Environment]::GetEnvironmentVariable($Name)
+    if (-not [string]::IsNullOrWhiteSpace($envVal)) {
+        return $envVal.Trim()
+    }
+    $found = $null
+    if (Test-Path $EnvFile) {
+        try {
+            $pattern = "^\s*(?:export\s+)?$([regex]::Escape($Name))\s*=\s*(.*)$"
+            foreach ($line in Get-Content -Path $EnvFile -Encoding UTF8 -ErrorAction Stop) {
+                $trimmed = $line.Trim()
+                if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith("#")) {
+                    continue
+                }
+                if ($trimmed -match $pattern) {
+                    $val = $Matches[1].Trim()
+                    if ($val -match '^([''"])(.*?)\1(?:\s+#.*)?$') {
+                        $found = $Matches[2].Trim()
+                    } else {
+                        $found = ($val -replace '\s+#.*$', '').Trim()
+                    }
+                }
+            }
+        } catch {}
+    }
+    if (-not [string]::IsNullOrWhiteSpace($found)) {
+        return $found
+    }
+    return $Default
+}
+
+function Test-TouchApiAvailable {
+    param(
+        [Parameter(Mandatory=$true)][string]$BaseUrl,
+        [int]$TimeoutSec = 3
+    )
+    $healthUrl = "$($BaseUrl.TrimEnd('/'))/health"
+    $prevProgress = $ProgressPreference
+    try {
+        $ProgressPreference = 'SilentlyContinue'
+        $resp = Invoke-RestMethod -Uri $healthUrl -Method Get -TimeoutSec $TimeoutSec -UseBasicParsing -ErrorAction Stop
+        if ($null -eq $resp -or $resp -is [string]) {
+            return $false
+        }
+        $statusProp = $resp.PSObject.Properties["status"]
+        if ($null -ne $statusProp -and $null -ne $statusProp.Value) {
+            return ($statusProp.Value.ToString().ToLowerInvariant() -eq "ok")
+        }
+        $okProp = $resp.PSObject.Properties["ok"]
+        if ($null -ne $okProp -and $null -ne $okProp.Value) {
+            return ([bool]$okProp.Value)
+        }
+        return $false
+    } catch {
+        return $false
+    } finally {
+        $ProgressPreference = $prevProgress
+    }
+}
+
+function Ensure-TouchApiServer {
+    $envFile = Join-Path $RootDir ".env"
+    $actuatorBackend = (Get-ConfigValue -Name "ARTEMIS_ACTUATOR_BACKEND" -Default "adb" -EnvFile $envFile).ToLowerInvariant()
+    if ($actuatorBackend -ne "http") {
+        Write-Host "   [INFO] Actuator backend is '$actuatorBackend'; skipping HTTP Touch API check." -ForegroundColor DarkGray
+        return
+    }
+
+    $touchApiUrl = Get-ConfigValue -Name "ARTEMIS_TOUCH_API_URL" -Default "http://127.0.0.1:11431" -EnvFile $envFile
+    $baseUrl = $touchApiUrl.TrimEnd('/')
+    [Uri]$uri = $null
+    if (-not [Uri]::TryCreate($baseUrl, [UriKind]::Absolute, [ref]$uri) -or ($uri.Scheme -notin @("http", "https"))) {
+        Write-Host "   [WARN] Invalid ARTEMIS_TOUCH_API_URL ('$touchApiUrl'); skipping Touch API auto-start." -ForegroundColor DarkYellow
+        return
+    }
+
+    $hostLower = $uri.Host.Trim('[', ']').ToLowerInvariant()
+    $port = if ($uri.Port -gt 0) { $uri.Port } else { 11431 }
+    $probeUrl = switch ($hostLower) {
+        "0.0.0.0" { "$($uri.Scheme)://127.0.0.1:$port" }
+        "::"      { "$($uri.Scheme)://[::1]:$port" }
+        default   { $baseUrl }
+    }
+
+    if (Test-TouchApiAvailable -BaseUrl $probeUrl -TimeoutSec 3) {
+        Write-Host "   [OK] HTTP Touch API is already available at $baseUrl." -ForegroundColor Green
+        return
+    }
+
+    $localHosts = @("127.0.0.1", "localhost", "::1", "0.0.0.0", "::")
+    if ($hostLower -notin $localHosts) {
+        Write-Host "   [WARN] Remote HTTP Touch API at $baseUrl is unreachable. Start it manually before running tasks." -ForegroundColor DarkYellow
+        return
+    }
+    if ($uri.Scheme -ne "http") {
+        Write-Host "   [WARN] HTTPS Touch API at $baseUrl is unreachable. Cannot auto-start local HTTP Touch API for HTTPS." -ForegroundColor DarkYellow
+        return
+    }
+    if (-not [string]::IsNullOrWhiteSpace($uri.AbsolutePath.Trim('/'))) {
+        Write-Host "   [WARN] HTTP Touch API at $baseUrl has a custom path prefix; skipping local auto-start." -ForegroundColor DarkYellow
+        return
+    }
+
+    $bindHost = Get-ConfigValue -Name "TOUCH_API_HOST" -Default "" -EnvFile $envFile
+    if ([string]::IsNullOrWhiteSpace($bindHost)) {
+        $bindHost = if ($hostLower -in @("0.0.0.0", "::1", "::")) { $hostLower } else { "127.0.0.1" }
+    }
+
+    $venvPython = Join-Path $RootDir ".venv\Scripts\python.exe"
+    if (Test-Path $venvPython) {
+        $exePath = $venvPython
+        $argList = @("-m", "artemis.interfaces.touch_api.server")
+    } elseif (Test-CommandExists "uv") {
+        $exePath = (Get-Command "uv" -ErrorAction Stop).Source
+        $argList = @("run", "--no-sync", "python", "-m", "artemis.interfaces.touch_api.server")
+    } else {
+        Write-Host "   [WARN] Python runtime not found; cannot start ADB Touch API." -ForegroundColor DarkYellow
+        return
+    }
+
+    $logDir = Join-Path $RootDir "traces"
+    if (-not (Test-Path $logDir)) {
+        New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+    }
+    $stdoutLog = Join-Path $logDir "touch_api.log"
+    $stderrLog = Join-Path $logDir "touch_api.err.log"
+
+    Write-Host "   [INFO] HTTP Touch API unavailable at $baseUrl. Starting ADB Touch API on ${bindHost}:$port..." -ForegroundColor Yellow
+
+    $prevHost = [Environment]::GetEnvironmentVariable("TOUCH_API_HOST", "Process")
+    $prevPort = [Environment]::GetEnvironmentVariable("TOUCH_API_PORT", "Process")
+    $prevUnbuf = [Environment]::GetEnvironmentVariable("PYTHONUNBUFFERED", "Process")
+    $proc = $null
+    try {
+        $env:TOUCH_API_HOST = $bindHost
+        $env:TOUCH_API_PORT = "$port"
+        $env:PYTHONUNBUFFERED = "1"
+        $proc = Start-Process -FilePath $exePath -ArgumentList $argList -WorkingDirectory $RootDir -WindowStyle Hidden -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog -PassThru -ErrorAction Stop
+    } catch {
+        Write-Host "   [WARN] Failed to start ADB Touch API: $_" -ForegroundColor DarkYellow
+        return
+    } finally {
+        if ($null -eq $prevHost) { Remove-Item Env:\TOUCH_API_HOST -ErrorAction SilentlyContinue } else { $env:TOUCH_API_HOST = $prevHost }
+        if ($null -eq $prevPort) { Remove-Item Env:\TOUCH_API_PORT -ErrorAction SilentlyContinue } else { $env:TOUCH_API_PORT = $prevPort }
+        if ($null -eq $prevUnbuf) { Remove-Item Env:\PYTHONUNBUFFERED -ErrorAction SilentlyContinue } else { $env:PYTHONUNBUFFERED = $prevUnbuf }
+    }
+
+    if ($null -eq $proc) {
+        Write-Host "   [WARN] Failed to obtain ADB Touch API process handle." -ForegroundColor DarkYellow
+        return
+    }
+    # Cache Handle so PowerShell 5.1 retains ExitCode if the child exits early.
+    $null = $proc.Handle
+
+    $ready = $false
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $deadline) {
+        $proc.Refresh()
+        if ($proc.HasExited) {
+            break
+        }
+        if (Test-TouchApiAvailable -BaseUrl $probeUrl -TimeoutSec 2) {
+            $ready = $true
+            break
+        }
+        Start-Sleep -Milliseconds 400
+    }
+
+    if ($ready) {
+        Write-Host "   [OK] ADB Touch API started (PID: $($proc.Id)) at $baseUrl." -ForegroundColor Green
+        Write-Host "   [INFO] Touch API logs: $stdoutLog" -ForegroundColor DarkGray
+    } elseif ($proc.HasExited) {
+        $exitCode = if ($null -ne $proc.ExitCode) { $proc.ExitCode } else { "unknown" }
+        Write-Host "   [WARN] ADB Touch API exited before becoming ready (exit code: $exitCode)." -ForegroundColor DarkYellow
+        if (Test-Path $stderrLog) {
+            try {
+                $errLines = Get-Content -Path $stderrLog -Tail 8 -ErrorAction Stop
+                foreach ($line in $errLines) {
+                    if (-not [string]::IsNullOrWhiteSpace($line)) {
+                        Write-Host "      $line" -ForegroundColor DarkYellow
+                    }
+                }
+            } catch {}
+        }
+        Write-Host "   [INFO] Continuing startup. Check logs at: $stderrLog" -ForegroundColor DarkGray
+    } else {
+        Write-Host "   [WARN] ADB Touch API (PID: $($proc.Id)) did not respond within 20s at $baseUrl." -ForegroundColor DarkYellow
+        Write-Host "   [INFO] Continuing startup. Check logs at: $stderrLog" -ForegroundColor DarkGray
+    }
+}
+
 function Test-CommandExists {
     param([string]$Command)
     $res = Get-Command $Command -ErrorAction SilentlyContinue
@@ -496,9 +692,11 @@ if ($installMcp -match "^[Yy]") {
 }
 Write-Host ""
 
-# 8. Launch unified Showcase UI & open browser
-# Ensure local ADB daemon is warm & listening
+# 8. Ensure local ADB daemon and HTTP Touch API are running (when configured)
 Start-LocalAdbServer
+Ensure-TouchApiServer
+
+# 9. Launch unified Showcase UI & open browser
 
 # Launch via `python -m artemis` (not the `artemis.exe` console-script shim) so the
 # long-running server never locks .venv\Scripts\artemis.exe against `uv sync` reinstalls.
