@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""HTTP Touch & Input API server backed by ADB."""
+"""HTTP Touch & Input API server backed by ADB or the Aether RDK Robot API."""
 
 import asyncio
 import json
@@ -21,6 +21,7 @@ import re
 import time
 from typing import Any
 
+import httpx
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -77,6 +78,7 @@ _PORTRAIT_ROTATION_PATTERN = re.compile(
     r"|\borientation=(?:0|2)\b)"
 )
 _ORIENTATION_REFRESH_TTL_S = 1.0
+_ACTION_ERRORS = (httpx.HTTPError, RuntimeError, OSError, ValueError, TimeoutError)
 
 
 class DeviceConfigRequest(BaseModel):
@@ -499,7 +501,7 @@ def create_touch_api_app(
             act = await _get_actuator()
             res = await act.click(req.nx, req.ny, times=req.times, delay_ms=req.delay_ms)
             return _action_result_to_response(res)
-        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+        except _ACTION_ERRORS as exc:
             return JSONResponse(
                 TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
                 status_code=500,
@@ -516,7 +518,7 @@ def create_touch_api_app(
             points = [(pt.nx, pt.ny) for pt in req.points]
             res = await act.click_sequence(points, delay_ms=req.delay_ms)
             return _action_result_to_response(res)
-        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+        except _ACTION_ERRORS as exc:
             return JSONResponse(
                 TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
                 status_code=500,
@@ -532,7 +534,7 @@ def create_touch_api_app(
             act = await _get_actuator()
             res = await act.long_press(req.nx, req.ny, duration_ms=req.duration_ms)
             return _action_result_to_response(res)
-        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+        except _ACTION_ERRORS as exc:
             return JSONResponse(
                 TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
                 status_code=500,
@@ -551,9 +553,8 @@ def create_touch_api_app(
                 end=(req.end_nx, req.end_ny),
                 duration_ms=req.duration_ms,
             )
-            time.sleep(1)
             return _action_result_to_response(res)
-        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+        except _ACTION_ERRORS as exc:
             return JSONResponse(
                 TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
                 status_code=500,
@@ -574,7 +575,7 @@ def create_touch_api_app(
                 duration_ms=req.duration_ms,
             )
             return _action_result_to_response(res)
-        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+        except _ACTION_ERRORS as exc:
             return JSONResponse(
                 TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
                 status_code=500,
@@ -595,7 +596,7 @@ def create_touch_api_app(
                 duration_ms=req.duration_ms,
             )
             return _action_result_to_response(res)
-        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+        except _ACTION_ERRORS as exc:
             return JSONResponse(
                 TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
                 status_code=500,
@@ -616,7 +617,7 @@ def create_touch_api_app(
             )
             res = await act.drop_after_hold(target=target, duration_ms=req.duration_ms)
             return _action_result_to_response(res)
-        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+        except _ACTION_ERRORS as exc:
             return JSONResponse(
                 TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
                 status_code=500,
@@ -632,7 +633,7 @@ def create_touch_api_app(
             act = await _get_actuator()
             res = await act.input_text(req.text)
             return _action_result_to_response(res)
-        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+        except _ACTION_ERRORS as exc:
             return JSONResponse(
                 TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
                 status_code=500,
@@ -648,7 +649,7 @@ def create_touch_api_app(
             act = await _get_actuator()
             res = await act.focus_and_clear_text(req.nx, req.ny)
             return _action_result_to_response(res)
-        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+        except _ACTION_ERRORS as exc:
             return JSONResponse(
                 TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
                 status_code=500,
@@ -668,7 +669,7 @@ def create_touch_api_app(
                 if not res.ok:
                     break
             return _action_result_to_response(res)
-        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+        except _ACTION_ERRORS as exc:
             return JSONResponse(
                 TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
                 status_code=500,
@@ -684,7 +685,7 @@ def create_touch_api_app(
             act = await _get_actuator()
             res = await act.press_key(req.key)
             return _action_result_to_response(res)
-        except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+        except _ACTION_ERRORS as exc:
             return JSONResponse(
                 TouchActionResponse(ok=False, message=str(exc), error=str(exc)).model_dump(),
                 status_code=500,

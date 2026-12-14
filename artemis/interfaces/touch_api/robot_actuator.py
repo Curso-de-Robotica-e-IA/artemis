@@ -45,8 +45,7 @@ class RobotTouchActuator(AdbActuator):
     ) -> None:
         super().__init__(ctx, controller=controller)
         self.robot_api_url = (
-            robot_api_url
-            or os.environ.get("ROBOT_API_URL", "http://127.0.0.1:8010")
+            robot_api_url or os.environ.get("ROBOT_API_URL", "http://127.0.0.1:8010")
         ).rstrip("/")
         self.robot_ip = robot_ip or os.environ.get("ROBOT_IP") or None
         self.mirror_touch_to_adb = (
@@ -93,9 +92,7 @@ class RobotTouchActuator(AdbActuator):
             if resp.status_code == 200:
                 self._current_speed = target
             else:
-                logger.warning(
-                    f"POST /speed ({target}) returned {resp.status_code}: {resp.text}"
-                )
+                logger.warning(f"POST /speed ({target}) returned {resp.status_code}: {resp.text}")
         except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
             logger.warning(f"Failed to update robot speed to {target}: {exc}")
 
@@ -128,6 +125,76 @@ class RobotTouchActuator(AdbActuator):
             return ActionResult.failure(
                 action=action,
                 message=f"Robot tap failed at ({px}, {py}): {resp.text}",
+                detail=resp.text,
+            )
+        return None
+
+    async def _swipe_on_robot(
+        self,
+        endpoint: str,
+        action: str,
+        from_px: float,
+        from_py: float,
+        to_px: float,
+        to_py: float,
+        *,
+        hold_start_ms: int | None = None,
+        hold_end_ms: int | None = None,
+        timeout_s: float | None = None,
+    ) -> ActionResult | None:
+        """Sends POST /calibration/swipe or /calibration/drag with 401 token refresh.
+
+        Both endpoints are backed by ``swipe_device(body: DeviceSwipeIn)`` on the
+        Aether RDK Robot API. Returns ``None`` on success, or a failure
+        ``ActionResult`` on error.
+        """
+        payload: dict[str, Any] = {
+            "from_px": from_px,
+            "from_py": from_py,
+            "to_px": to_px,
+            "to_py": to_py,
+        }
+        if hold_start_ms is not None:
+            payload["hold_start_ms"] = hold_start_ms
+        if hold_end_ms is not None:
+            payload["hold_end_ms"] = hold_end_ms
+
+        label = "drag" if action == "drag_and_drop" else action
+        try:
+            resp = await self._request(
+                "POST",
+                endpoint,
+                json_body=payload,
+                timeout_s=timeout_s,
+            )
+            if resp.status_code == 401 or (
+                resp.status_code == 400 and "nenhuma calibra" in resp.text.lower()
+            ):
+                self._token = None
+                if err := await self._ensure_ready():
+                    return err
+                resp = await self._request(
+                    "POST",
+                    endpoint,
+                    json_body=payload,
+                    timeout_s=timeout_s,
+                )
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
+            return ActionResult.failure(
+                action=action,
+                message=(
+                    f"Robot {label} failed from ({from_px}, {from_py}) to ({to_px}, {to_py}): {exc}"
+                ),
+                detail=str(exc),
+            )
+
+        if resp.status_code != 200:
+            return ActionResult.failure(
+                action=action,
+                message=(
+                    f"Robot {label} failed from ({from_px}, {from_py}) "
+                    f"to ({to_px}, {to_py}): {resp.text}"
+                ),
                 detail=resp.text,
             )
         return None
@@ -354,7 +421,7 @@ class RobotTouchActuator(AdbActuator):
         self,
         start: tuple[int, int],
         end: tuple[int, int],
-        duration_ms: int = 400,
+        duration_ms: int = 300,
     ) -> ActionResult:
         if err := await self._ensure_ready():
             return err
@@ -362,22 +429,15 @@ class RobotTouchActuator(AdbActuator):
 
         from_px, from_py = self._norm_to_px(start[0], start[1])
         to_px, to_py = self._norm_to_px(end[0], end[1])
-        resp = await self._request(
-            "POST",
+        if err := await self._swipe_on_robot(
             "/calibration/swipe",
-            json_body={
-                "from_px": from_px,
-                "from_py": from_py,
-                "to_px": to_px,
-                "to_py": to_py,
-            },
-        )
-        if resp.status_code != 200:
-            return ActionResult.failure(
-                action="swipe",
-                message=f"Robot swipe failed from ({from_px}, {from_py}) to ({to_px}, {to_py}): {resp.text}",
-                detail=resp.text,
-            )
+            "swipe",
+            from_px,
+            from_py,
+            to_px,
+            to_py,
+        ):
+            return err
 
         if self.mirror_touch_to_adb:
             await super().swipe(start=start, end=end, duration_ms=duration_ms)
@@ -385,6 +445,61 @@ class RobotTouchActuator(AdbActuator):
         res = ActionResult.success(
             action="swipe",
             message=f"Robot swiped from ({from_px}, {from_py}) to ({to_px}, {to_py}).",
+        )
+        object.__setattr__(
+            res,
+            "normalized_coordinates",
+            [int(start[0]), int(start[1]), int(end[0]), int(end[1])],
+        )
+        object.__setattr__(res, "duration_ms", duration_ms)
+        return res
+
+    async def drag_and_drop(
+        self,
+        start: tuple[int, int],
+        end: tuple[int, int],
+        hold_ms: int = 500,
+        duration_ms: int = 200,
+    ) -> ActionResult:
+        if err := await self._ensure_ready():
+            return err
+        await self._ensure_speed(*DEFAULT_ARM_SPEED)
+
+        from_px, from_py = self._norm_to_px(start[0], start[1])
+        to_px, to_py = self._norm_to_px(end[0], end[1])
+        hold_start_ms = max(0, int(hold_ms))
+        effective_timeout = max(
+            self.timeout_s,
+            (hold_start_ms + max(0, int(duration_ms))) / 1000.0 + 30.0,
+        )
+        if err := await self._swipe_on_robot(
+            "/calibration/drag",
+            "drag_and_drop",
+            from_px,
+            from_py,
+            to_px,
+            to_py,
+            hold_start_ms=hold_start_ms,
+            timeout_s=effective_timeout,
+        ):
+            return err
+
+        if self.mirror_touch_to_adb:
+            await super().drag_and_drop(
+                start=start,
+                end=end,
+                hold_ms=hold_start_ms,
+                duration_ms=duration_ms,
+            )
+
+        res = ActionResult.success(
+            action="drag_and_drop",
+            message=(
+                f"Dragged and dropped from [{int(start[0])}, {int(start[1])}] to "
+                f"[{int(end[0])}, {int(end[1])}] "
+                f"(normalized, initial press {hold_start_ms}ms, "
+                f"robot pixels ({from_px}, {from_py}) -> ({to_px}, {to_py}))."
+            ),
         )
         object.__setattr__(
             res,
@@ -431,7 +546,14 @@ class RobotTouchActuator(AdbActuator):
                     txt = str(elem.get("text") or "")
                     if txt and elem.get("focused") == "true":
                         existing_len = min(len(txt), 40)
-        except Exception as exc:
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            AttributeError,
+            httpx.HTTPError,
+        ) as exc:
             logger.debug(f"Skipping existing-text check before clear: {exc}")
 
         if existing_len > 0:
@@ -440,7 +562,9 @@ class RobotTouchActuator(AdbActuator):
             await self._ensure_speed(*KEYBOARD_ARM_SPEED)
             try:
                 for _ in range(existing_len):
-                    if err := await self._tap_keyboard_key("backspace", action="focus_and_clear_text"):
+                    if err := await self._tap_keyboard_key(
+                        "backspace", action="focus_and_clear_text"
+                    ):
                         return err
                     if self.key_delay_ms > 0:
                         await asyncio.sleep(self.key_delay_ms / 1000.0)
@@ -468,9 +592,7 @@ class RobotTouchActuator(AdbActuator):
             nx, ny = target
             coords = [int(nx), int(ny)]
             focus_res = (
-                await self.focus_and_clear_text(nx, ny)
-                if clear_exist
-                else await self.click(nx, ny)
+                await self.focus_and_clear_text(nx, ny) if clear_exist else await self.click(nx, ny)
             )
             if not focus_res.ok:
                 return focus_res
