@@ -8,11 +8,11 @@
   // ------------------------------------------------------------------------------
   "default": {
     "provider": "ollama",
-    "model": "qwen4:35b-a3b",
+    "model": "gemma4:26b",
     "thinking_level": "medium",
     "fallback": {
       "provider": "ollama",
-      "model": "qwen4:35b-a3b",
+      "model": "gemma4:26b",
       "thinking_level": "medium"
     }
   },
@@ -76,10 +76,10 @@
     // e.g., "gemini-robotics-er-2-preview". Non-ER models will fail spatial coordinate detection.
     "object_detector": {
       "provider": "ollama",
-      "model": "qwen4:35b-a3b",
+      "model": "gemma4:26b",
       "fallback": {
         "provider": "ollama",
-        "model": "qwen4:35b-a3b"
+        "model": "gemma4:26b"
       }
     },
 
@@ -97,10 +97,10 @@
     // 🔽 Hopper: Fast lightweight package name locator
     "hopper": {
       "provider": "ollama",
-      "model": "qwen4:35b-a3b",
+      "model": "gemma4:26b",
       "fallback": {
         "provider": "ollama",
-        "model": "qwen4:35b-a3b"
+        "model": "gemma4:26b"
       }
     },
 
@@ -147,7 +147,7 @@
       // replacing images only after strictly objective, high-density summaries are ready.
       "step_summarizer": {
         "provider": "ollama",
-        "model": "qwen4:35b-a3b",
+        "model": "gemma4:26b",
         "enabled": true, // Whether background step summarization is active
         "prune_history_xml": true // Prune outdated heavy XML trees from historical steps
       }
@@ -246,7 +246,7 @@
       // Segment (L2) chunk compression: three-band chunks, era folding
       "chunking": {
         "provider": "ollama",
-        "model": "qwen4:35b-a3b",
+        "model": "gemma4:26b",
         "max_steps": 12,
         // Size/pressure closes wait until at least this many turns are
         // eligible, so heavy turns do not become one-step chunks (one capsule
