@@ -530,6 +530,10 @@ async def test_image_resolution_endpoints_update_jsonc_and_apply_dynamically(
     from PIL import Image
     from artemis.utils.image_scaling import encode_image_for_llm
 
+    # Keep the jsonc contract hermetic: a developer .env must not shadow it.
+    for env_key in ("ARTEMIS_IMAGE_MAX_DIM", "IMAGE_MAX_DIM", "ARTEMIS_SCREENSHOT_MAX_DIM"):
+        monkeypatch.delenv(env_key, raising=False)
+
     bundled = Path("artemis/resources/config/artemis.jsonc")
     assert bundled.is_file()
     cfg_file = tmp_path / "artemis.jsonc"

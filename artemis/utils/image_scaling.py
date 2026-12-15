@@ -73,14 +73,21 @@ def extract_image_max_dim_from_config(config_data: Any) -> int | None:
 
 
 def resolve_image_max_dim() -> int:
-    """Resolve active ``image_max_dim`` dynamically from ``artemis.jsonc``.
+    """Resolve the active ``image_max_dim`` with env vars taking strict precedence.
 
-    Reads the active configuration file on every call so changes saved via the
-    UI take effect immediately without restarting the server. Falls back to
-    ``os.getenv("ARTEMIS_IMAGE_MAX_DIM")`` (and legacy aliases) only when
-    ``image_max_dim`` is omitted from ``artemis.jsonc``, then defaults to 1280.
+    Explicitly set environment variables (``ARTEMIS_IMAGE_MAX_DIM`` and legacy
+    aliases, including ``0``) always win, so ``.env`` strictly controls
+    programmatic runs. When no env var is set, falls back to
+    ``agent.image_max_dim`` in the active ``artemis.jsonc`` (re-read on every
+    call so UI-saved changes take effect immediately without restarting the
+    server), then defaults to 1280.
     """
     from artemis.config import paths as artemis_paths
+
+    for env_key in _ENV_IMAGE_MAX_DIM_KEYS:
+        env_parsed = parse_image_max_dim(os.getenv(env_key))
+        if env_parsed is not None:
+            return env_parsed
 
     for candidate in ("artemis.jsonc", "artemis.json"):
         try:
@@ -96,11 +103,6 @@ def resolve_image_max_dim() -> int:
         if configured is not None:
             return configured
         break
-
-    for env_key in _ENV_IMAGE_MAX_DIM_KEYS:
-        env_parsed = parse_image_max_dim(os.getenv(env_key))
-        if env_parsed is not None:
-            return env_parsed
 
     return DEFAULT_IMAGE_MAX_DIM
 
@@ -257,9 +259,10 @@ def encode_image_for_llm(
     Args:
         image_input: Raw image bytes, base64 string, or PIL Image.
         max_dim: Maximum dimension (width or height) in pixels. Defaults to
-            ``agent.image_max_dim`` read dynamically from ``artemis.jsonc``,
-            with ``ARTEMIS_IMAGE_MAX_DIM`` env var as secondary fallback
-            (default 1280). If <= 0, downscaling is bypassed.
+            the ``ARTEMIS_IMAGE_MAX_DIM`` env var (and legacy aliases), which
+            takes strict precedence when set, then ``agent.image_max_dim``
+            read dynamically from ``artemis.jsonc`` (default 1280). If <= 0,
+            downscaling is bypassed.
         quality: JPEG compression quality (default 80).
         caller: Optional agent/tool identifier included in resolution logs.
         log_resolution: Whether to log the effective image dimensions sent to the LLM.
