@@ -1,3 +1,4 @@
+import argparse
 import subprocess
 import time
 from contextlib import contextmanager
@@ -74,27 +75,48 @@ def get_device_serial() -> str:
     return ""
 
 
-DEVICE_SERIAL = get_device_serial()
+def parse_args() -> argparse.Namespace:
+    """Interpreta os argumentos de linha de comando."""
+    parser = argparse.ArgumentParser(
+        description="Executa uma tarefa de automação Artemis no dispositivo Android conectado.",
+    )
+    parser.add_argument(
+        "prompt",
+        help="Objetivo/tarefa que o agente deve executar no dispositivo.",
+    )
+    parser.add_argument(
+        "-m",
+        "--mode",
+        choices=("flash", "pro"),
+        default="flash",
+        help="Modo de execução: 'flash' (reativo e rápido) ou 'pro' (grafo completo). Padrão: flash.",
+    )
+    return parser.parse_args()
 
-# Espelha a tela em segundo plano enquanto executa o bot
-# Dica: defina auto_close=False se preferir manter a janela do scrcpy aberta após a automação
 
-task_description = {
-    "preconditions": ["Active control center style with modern mode"],
-      "goal": "Verify Quick Settings (Modern Control Center style): 1) Swipe down from the top-right corner to open Modern Quick Settings with blurred background and verify the brightness slider icon animation across high (filled), middle (half), and low (hollow) brightness levels. 2) Check that Device control / smart control is available. 3) Tap the Internet tile and verify the popup displays Mobile Data and Wi-Fi. 4) Swipe down from the top-left corner to open the Notification curtain with blurred background and scroll through the notifications. 5) Swipe left on the Notification curtain to switch to Quick Settings, then swipe right on Quick Settings to return to the Notification curtain.",
-      "notes": "Setup posts 6 benchmark notifications for deterministic scroll verification. Device MUST be in Modern control center style (Settings > Home & lock screen > Control Center > Modern style); Classic style fails this task. Enforcement: am start -n com.android.systemui/com.motorola.systemui.prc.settings.PanelViewSettingActivity then select 'Modern style' (not stored in the settings provider; SystemUI-internal storage)."
-    }
+def main() -> None:
+    args = parse_args()
 
-with start_screen_mirror(device_serial=DEVICE_SERIAL, auto_close=True):
-    with ArtemisRunner(device_serial=DEVICE_SERIAL, profile="pro") as bot:
-        # Basic task execution
-        start_time = time.time()
-        result = bot.run(
-            str(task_description),
-            return_steps=True,
-        )
-        end_time = time.time()
-        print(f"Execution time: {end_time - start_time:.2f} seconds")
+    device_serial = get_device_serial()
+    if not device_serial:
+        raise SystemExit("[Erro] Nenhum dispositivo Android conectado via ADB.")
 
-        print("Task Result:")
-        print(result)
+    # Espelha a tela em segundo plano enquanto executa o bot
+    # Dica: defina auto_close=False se preferir manter a janela do scrcpy aberta após a automação
+    with start_screen_mirror(device_serial=device_serial, auto_close=True):
+        with ArtemisRunner(device_serial=device_serial, profile=args.mode) as bot:
+            # Basic task execution
+            start_time = time.time()
+            result = bot.run(
+                args.prompt,
+                return_steps=True,
+            )
+            end_time = time.time()
+            print(f"Execution time: {end_time - start_time:.2f} seconds")
+
+            print("Task Result:")
+            print(result)
+
+
+if __name__ == "__main__":
+    main()
