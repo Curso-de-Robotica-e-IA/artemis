@@ -106,6 +106,29 @@ def test_agent_sub_configs_allow_missing_model_and_inherit_default(tmp_path: Pat
     assert llm_cfg.default.fallback.model == "qwen3.8:27b"
 
 
+def test_expand_default_without_fallback_preserves_reasoning_options():
+    """Omitting fallback in default propagates thinking_level and reasoning_effort cleanly."""
+    expanded = _expand_default_into_nodes(
+        {
+            "default": {
+                "provider": "openai",
+                "model": "ornith-1.5:35b",
+                "thinking_level": "low",
+                "reasoning_effort": "low",
+            }
+        }
+    )
+    llm_cfg = LLMConfig.model_validate(expanded)
+    assert llm_cfg.default is not None
+    assert llm_cfg.default.thinking_level == "low"
+    assert llm_cfg.default.reasoning_effort == "low"
+    assert llm_cfg.default.fallback.provider == "openai"
+    assert llm_cfg.default.fallback.model == "ornith-1.5:35b"
+    assert llm_cfg.default.fallback.thinking_level == "low"
+    assert llm_cfg.default.fallback.reasoning_effort == "low"
+    assert llm_cfg.planner.reasoning_effort == "low"
+
+
 def test_step_summarizer_passes_explicit_provider_and_inherits_default_when_none():
     """VisualStepSummarizer routes explicit provider/model or falls back to ctx default."""
     ctx = Mock(spec=ArtemisContext)

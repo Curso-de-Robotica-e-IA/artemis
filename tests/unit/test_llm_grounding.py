@@ -14,6 +14,15 @@
 
 """Unit tests for ModelFactory instantiation and grounding tool wiring."""
 
+from unittest.mock import Mock
+
+from langchain_core.messages import HumanMessage
+from pydantic import SecretStr
+import pytest
+
+from artemis.config.llm import LLMConfig, _expand_default_into_nodes
+from artemis.config.settings import settings
+from artemis.context import ArtemisContext, DeviceContext, DevicePlatform
 from artemis.llm.router import ModelEndpoint, ModelFactory, ModelProvider
 
 
@@ -41,6 +50,109 @@ def test_model_factory_openai_instantiation():
     model = ModelFactory.create_model(oai_ep)
     assert model.model_name == "o3-mini"
     assert getattr(model, "reasoning_effort", None) == "medium"
+
+
+@pytest.mark.parametrize("level", ["low", "minimal", "none"])
+def test_model_factory_openai_maps_low_thinking_level_to_reasoning_effort(level: str):
+    """Low/minimal/none thinking_level maps to reasoning_effort='low' for OpenAI/Ollama."""
+    for provider in (ModelProvider.OPENAI, ModelProvider.OLLAMA):
+        ep = ModelEndpoint(
+            provider=provider,
+            model_name="ornith-1.5:35b",
+            api_key="local-key",
+            api_base="http://127.0.0.1:11434/v1",
+            thinking_level=level,
+        )
+        model = ModelFactory.create_model(ep)
+        assert getattr(model, "reasoning_effort", None) == "low"
+        payload = model._get_request_payload([HumanMessage(content="hi")])
+        assert payload.get("reasoning_effort") == "low"
+
+    medium_ep = ModelEndpoint(
+        provider=ModelProvider.OPENAI,
+        model_name="ornith-1.5:35b",
+        api_key="local-key",
+        thinking_level="medium",
+    )
+    assert getattr(ModelFactory.create_model(medium_ep), "reasoning_effort", None) is None
+
+    override_ep = ModelEndpoint(
+        provider=ModelProvider.OPENAI,
+        model_name="ornith-1.5:35b",
+        api_key="local-key",
+        thinking_level="low",
+        reasoning_effort="high",
+    )
+    assert getattr(ModelFactory.create_model(override_ep), "reasoning_effort", None) == "high"
+
+
+def test_default_hard_timeout_env_override(monkeypatch):
+    """Verify default 360s hard timeout and ARTEMIS_LLM_HARD_TIMEOUT override behavior."""
+    from artemis.services.llm import _resolve_default_hard_timeout
+
+    monkeypatch.delenv("ARTEMIS_LLM_HARD_TIMEOUT", raising=False)
+    assert _resolve_default_hard_timeout() == 360.0
+
+    monkeypatch.setenv("ARTEMIS_LLM_HARD_TIMEOUT", "480")
+    assert _resolve_default_hard_timeout() == 480.0
+
+    for invalid in ("abc", "0", "-10"):
+        monkeypatch.setenv("ARTEMIS_LLM_HARD_TIMEOUT", invalid)
+        assert _resolve_default_hard_timeout() == 360.0
+
+
+def test_resolve_endpoint_maps_reasoning_and_local_timeout(monkeypatch):
+    """Verify local OpenAI-compatible endpoints inherit 360s timeout and skip duplicate fallback."""
+    from artemis.services.llm import (
+        RobustChatModelWrapper,
+        _resolve_endpoint,
+        has_distinct_fallback,
+    )
+
+    monkeypatch.delenv("ARTEMIS_LLM_HARD_TIMEOUT", raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "local")
+    monkeypatch.setattr(settings, "OPENAI_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", SecretStr("local"))
+
+    llm_cfg = LLMConfig.model_validate(
+        _expand_default_into_nodes(
+            {
+                "default": {
+                    "provider": "openai",
+                    "model": "ornith-1.5:35b",
+                    "thinking_level": "low",
+                }
+            }
+        )
+    )
+    ctx = ArtemisContext(
+        device=DeviceContext(
+            host_platform="WINDOWS",
+            mobile_platform=DevicePlatform.ANDROID,
+            device_id="test-device",
+            device_width=720,
+            device_height=1600,
+        ),
+        llm_config=llm_cfg,
+    )
+
+    ep_main = _resolve_endpoint(ctx, "planner")
+    ep_fb = _resolve_endpoint(ctx, "planner", use_fallback=True)
+    assert ep_main.reasoning_effort == "low"
+    assert ep_main.timeout_seconds == 360.0
+    assert ep_fb.reasoning_effort == "low"
+    assert ep_fb.timeout_seconds == 360.0
+
+    main_wrapper = RobustChatModelWrapper(Mock(), endpoint=ep_main)
+    fb_wrapper = RobustChatModelWrapper(Mock(), endpoint=ep_fb)
+    assert has_distinct_fallback(main_wrapper, fb_wrapper) is False
+
+    distinct_ep = ep_fb.model_copy(update={"model_name": "other-model"})
+    assert (
+        has_distinct_fallback(main_wrapper, RobustChatModelWrapper(Mock(), endpoint=distinct_ep))
+        is True
+    )
 
 
 def test_robust_chat_model_wrapper_grounding_google():

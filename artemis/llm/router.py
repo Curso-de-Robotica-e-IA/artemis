@@ -97,6 +97,26 @@ class ModelProvider(StrEnum):
         return provider
 
 
+_LOW_THINKING_LEVELS: frozenset[str] = frozenset({"low", "minimal", "none"})
+
+
+def resolve_openai_reasoning_effort(
+    reasoning_effort: str | None,
+    thinking_level: str | None = None,
+) -> str | None:
+    """Resolve ``reasoning_effort`` for OpenAI-compatible endpoints.
+
+    Preserves an explicit ``reasoning_effort``; otherwise maps ``low``/``minimal``/``none``
+    ``thinking_level`` values to ``"low"`` so local Ollama/vLLM thinking models receive
+    ``reasoning_effort="low"`` on ``/v1/chat/completions``.
+    """
+    if reasoning_effort:
+        return reasoning_effort
+    if thinking_level and thinking_level.strip().lower() in _LOW_THINKING_LEVELS:
+        return "low"
+    return None
+
+
 class ModelEndpoint(BaseModel):
     """Configuration definition for an LLM/VLM model endpoint."""
 
@@ -317,8 +337,11 @@ class ModelFactory:
                 "timeout": endpoint.timeout_seconds,
                 "stream_usage": True,
             }
-            if endpoint.reasoning_effort:
-                kwargs["reasoning_effort"] = endpoint.reasoning_effort
+            resolved_effort = resolve_openai_reasoning_effort(
+                endpoint.reasoning_effort, endpoint.thinking_level
+            )
+            if resolved_effort:
+                kwargs["reasoning_effort"] = resolved_effort
             return ChatOpenAI(**{k: v for k, v in kwargs.items() if v is not None})
 
         elif provider == ModelProvider.ANTHROPIC:
@@ -402,8 +425,11 @@ class ModelFactory:
                 "timeout": endpoint.timeout_seconds,
                 "stream_usage": True,
             }
-            if endpoint.reasoning_effort:
-                kwargs["reasoning_effort"] = endpoint.reasoning_effort
+            resolved_effort = resolve_openai_reasoning_effort(
+                endpoint.reasoning_effort, endpoint.thinking_level
+            )
+            if resolved_effort:
+                kwargs["reasoning_effort"] = resolved_effort
             return ChatOpenAI(**{k: v for k, v in kwargs.items() if v is not None})
 
         else:

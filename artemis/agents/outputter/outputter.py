@@ -27,7 +27,13 @@ from artemis.context import ArtemisContext
 from artemis.data_engine.trace import trace
 from artemis.graph.state import State
 from artemis.llm.structured import ParseFailure, content_to_text, parse_structured
-from artemis.services.llm import acomplete, get_llm, invoke_llm_with_timeout_message, with_fallback
+from artemis.services.llm import (
+    acomplete,
+    get_llm,
+    has_distinct_fallback,
+    invoke_llm_with_timeout_message,
+    with_fallback,
+)
 from artemis.tools.scratchpad import (
     get_append_note_tool_pure,
     get_list_notes_tool_pure,
@@ -401,12 +407,17 @@ async def _run_react_loop(
         if final_turn:
             messages.append(HumanMessage(content=_FINAL_TURN_NOTICE))
 
-        response = await with_fallback(
-            main_call=lambda: invoke_llm_with_timeout_message(acomplete(llm_with_tools, messages)),
-            fallback_call=lambda: invoke_llm_with_timeout_message(
-                acomplete(llm_fallback_with_tools, messages)
-            ),
-        )
+        if has_distinct_fallback(llm_with_tools, llm_fallback_with_tools):
+            response = await with_fallback(
+                main_call=lambda: invoke_llm_with_timeout_message(
+                    acomplete(llm_with_tools, messages)
+                ),
+                fallback_call=lambda: invoke_llm_with_timeout_message(
+                    acomplete(llm_fallback_with_tools, messages)
+                ),
+            )
+        else:
+            response = await invoke_llm_with_timeout_message(acomplete(llm_with_tools, messages))
         text = content_to_text(response.content).strip()
 
         if response.tool_calls and not final_turn:
@@ -464,14 +475,19 @@ async def _format_structured(
     )
 
     try:
-        response = await with_fallback(
-            main_call=lambda: invoke_llm_with_timeout_message(
+        if has_distinct_fallback(structured_llm, structured_llm_fallback):
+            response = await with_fallback(
+                main_call=lambda: invoke_llm_with_timeout_message(
+                    structured_llm.ainvoke(format_messages)
+                ),
+                fallback_call=lambda: invoke_llm_with_timeout_message(
+                    structured_llm_fallback.ainvoke(format_messages)
+                ),
+            )
+        else:
+            response = await invoke_llm_with_timeout_message(
                 structured_llm.ainvoke(format_messages)
-            ),
-            fallback_call=lambda: invoke_llm_with_timeout_message(
-                structured_llm_fallback.ainvoke(format_messages)
-            ),
-        )
+            )
         if response is None:
             raise ValueError("the model returned no structured output")
     except Exception as e:

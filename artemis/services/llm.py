@@ -19,7 +19,7 @@ thought stream recording, and role-based dynamic dispatching.
 """
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 import functools
@@ -53,7 +53,12 @@ from artemis.llm.reliability import (
     classify_failure,
     retry_policy_for,
 )
-from artemis.llm.router import ModelEndpoint, ModelFactory, ModelProvider
+from artemis.llm.router import (
+    ModelEndpoint,
+    ModelFactory,
+    ModelProvider,
+    resolve_openai_reasoning_effort,
+)
 from artemis.services.token_meter import record_llm_usage
 from artemis.llm.structured import (
     ParseFailure,
@@ -868,14 +873,50 @@ async def acomplete_structured(
     return parsed
 
 
+DEFAULT_LLM_HARD_TIMEOUT_SECONDS: float = 360.0
+
+
+def _resolve_default_hard_timeout() -> float:
+    """Resolve the default hard timeout for LLM calls from ``ARTEMIS_LLM_HARD_TIMEOUT``."""
+    raw = os.environ.get("ARTEMIS_LLM_HARD_TIMEOUT")
+    if raw is None or not str(raw).strip():
+        return DEFAULT_LLM_HARD_TIMEOUT_SECONDS
+    try:
+        parsed = float(raw)
+    except ValueError:
+        llm_logger.warning(
+            "Invalid ARTEMIS_LLM_HARD_TIMEOUT=%r; falling back to %.0fs.",
+            raw,
+            DEFAULT_LLM_HARD_TIMEOUT_SECONDS,
+        )
+        return DEFAULT_LLM_HARD_TIMEOUT_SECONDS
+    return parsed if parsed > 0 else DEFAULT_LLM_HARD_TIMEOUT_SECONDS
+
+
 # Wraps every LLM call: tells the user when a call is slow and enforces a hard
 # timeout. The timeout does not count while the task is paused (PAUSE_FILE).
-invoke_llm_with_timeout_message = LLMWaitNotice(
+_LLM_WAIT_NOTICE = LLMWaitNotice(
     notify=user_messages_logger.info,
     on_timeout=user_messages_logger.error,
     hold=lambda: PAUSE_FILE.exists(),
-    default_hard_timeout=180,
-).__call__
+    default_hard_timeout=_resolve_default_hard_timeout(),
+)
+
+
+async def invoke_llm_with_timeout_message[T](
+    llm_call: Coroutine[Any, Any, T],
+    timeout_seconds: float = 10,
+    hard_timeout: float | None = None,
+) -> T:
+    """Run ``llm_call`` with a slow-call notice and configurable hard timeout."""
+    effective_hard_timeout = (
+        _resolve_default_hard_timeout() if hard_timeout is None else hard_timeout
+    )
+    return await _LLM_WAIT_NOTICE(
+        llm_call,
+        timeout_seconds=timeout_seconds,
+        hard_timeout=effective_hard_timeout,
+    )
 
 
 # Backward compatible factory functions delegating to ModelFactory
@@ -987,6 +1028,22 @@ def _resolve_endpoint(
     model_val = str(raw_model) if isinstance(raw_model, str) else "gemini-2.5-flash"
 
     api_base_val, api_key_val = _resolve_provider_credentials(provider_val, cfg)
+    thinking_level_val = _get_val(cfg, "thinking_level", str)
+    reasoning_effort_val = _get_val(cfg, "reasoning_effort", str)
+    if provider_val in ("openai", "ollama", "vllm", "custom"):
+        reasoning_effort_val = resolve_openai_reasoning_effort(
+            reasoning_effort_val, thinking_level_val
+        )
+
+    explicit_timeout = _get_val(cfg, "timeout", (int, float))
+    if explicit_timeout:
+        timeout_val = float(explicit_timeout)
+    elif provider_val in ("ollama", "vllm", "custom") or (
+        provider_val == "openai" and api_base_val
+    ):
+        timeout_val = _resolve_default_hard_timeout()
+    else:
+        timeout_val = 60.0
 
     return ModelEndpoint(
         provider=ModelProvider.from_string(provider_val),
@@ -994,10 +1051,10 @@ def _resolve_endpoint(
         api_base=api_base_val,
         api_key=api_key_val,
         temperature=_get_val(cfg, "temperature", (int, float)) or 0.0,
-        timeout_seconds=_get_val(cfg, "timeout", (int, float)) or 60.0,
+        timeout_seconds=timeout_val,
         thinking_budget=_get_val(cfg, "thinking_budget", int),
-        thinking_level=_get_val(cfg, "thinking_level", str),
-        reasoning_effort=_get_val(cfg, "reasoning_effort", str),
+        thinking_level=thinking_level_val,
+        reasoning_effort=reasoning_effort_val,
         include_thoughts=_get_val(cfg, "include_thoughts", bool),
         enable_grounding=_get_val(cfg, "enable_grounding", bool) or False,
     )
@@ -1037,6 +1094,21 @@ def _get_llm(
 
 
 get_llm: GetLLM = _get_llm
+
+
+def has_distinct_fallback(main_llm: Any, fallback_llm: Any) -> bool:
+    """Return True unless both wrappers target the exact same provider, model, and API base."""
+    if fallback_llm is None:
+        return False
+    main_ep = getattr(main_llm, "endpoint", None)
+    fb_ep = getattr(fallback_llm, "endpoint", None)
+    if isinstance(main_ep, ModelEndpoint) and isinstance(fb_ep, ModelEndpoint):
+        return (main_ep.provider, main_ep.model_name, main_ep.api_base) != (
+            fb_ep.provider,
+            fb_ep.model_name,
+            fb_ep.api_base,
+        )
+    return True
 
 
 class _ObservedFallback(FallbackRunner):

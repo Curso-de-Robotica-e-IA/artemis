@@ -22,6 +22,7 @@ from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
 from artemis.config.settings import (
+    is_adb_key_events_disabled,
     is_adb_launch_app_disabled,
     is_non_invasive_mode,
     is_pure_visual_input_mode,
@@ -34,6 +35,7 @@ from artemis.graph.visibility import strict_state
 from artemis.services.llm import (
     acomplete,
     get_llm,
+    has_distinct_fallback,
     invoke_llm_with_timeout_message,
     with_fallback,
 )
@@ -174,6 +176,7 @@ async def run_async_planner_validation(
             final_check=final,
             non_invasive_mode=is_non_invasive_mode(),
             disable_adb_launch_app=is_adb_launch_app_disabled(),
+            disable_adb_key_events=is_adb_key_events_disabled(),
             pure_visual_input=is_pure_visual_input_mode(),
         )
 
@@ -256,6 +259,7 @@ class PlannerNode:
             final_check=final,
             non_invasive_mode=is_non_invasive_mode(),
             disable_adb_launch_app=is_adb_launch_app_disabled(),
+            disable_adb_key_events=is_adb_key_events_disabled(),
             pure_visual_input=is_pure_visual_input_mode(),
         )
 
@@ -343,14 +347,19 @@ class PlannerNode:
             tool_called = False
 
             for _ in range(max_iterations):
-                response = await with_fallback(
-                    main_call=lambda: invoke_llm_with_timeout_message(
+                if has_distinct_fallback(llm, llm_fallback):
+                    response = await with_fallback(
+                        main_call=lambda: invoke_llm_with_timeout_message(
+                            acomplete(llm, current_messages)
+                        ),
+                        fallback_call=lambda: invoke_llm_with_timeout_message(
+                            acomplete(llm_fallback, current_messages)
+                        ),
+                    )
+                else:
+                    response = await invoke_llm_with_timeout_message(
                         acomplete(llm, current_messages)
-                    ),
-                    fallback_call=lambda: invoke_llm_with_timeout_message(
-                        acomplete(llm_fallback, current_messages)
-                    ),
-                )
+                    )
 
                 if response is None or not response.tool_calls:
                     break

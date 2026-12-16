@@ -186,10 +186,14 @@ def _expand_default_into_nodes(config_dict: dict) -> dict:
     if "fallback" not in default_model_cfg or not isinstance(
         default_model_cfg.get("fallback"), dict
     ):
-        default_model_cfg["fallback"] = {
+        fallback_cfg: dict[str, Any] = {
             "provider": default_model_cfg.get("provider", "google"),
             "model": default_model_cfg.get("model", "gemini-3.8-flash"),
         }
+        for opt_key in ("thinking_level", "reasoning_effort"):
+            if default_model_cfg.get(opt_key) is not None:
+                fallback_cfg[opt_key] = default_model_cfg[opt_key]
+        default_model_cfg["fallback"] = fallback_cfg
 
     nodes_override = config_dict.get("nodes", {})
 
