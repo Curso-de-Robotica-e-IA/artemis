@@ -321,6 +321,7 @@ class FlashRunner:
 
             tools = filter_declarations(tools, actuator, "flash")
         from artemis.config.settings import (
+            is_adb_key_events_disabled,
             is_adb_launch_app_disabled,
             is_non_invasive_mode,
             is_pure_visual_input_mode,
@@ -335,6 +336,8 @@ class FlashRunner:
             excluded.add("manage_app")
         if is_pure_visual_input_mode():
             excluded.add("input_text")
+        if is_adb_key_events_disabled():
+            excluded.add("press_key")
         if excluded:
             tools = [t for t in tools if t.name not in excluded]
         return tools

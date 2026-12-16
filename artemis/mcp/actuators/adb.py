@@ -31,7 +31,9 @@ import re
 import time
 from typing import Any
 
+from artemis.config.constants import ADB_KEY_EVENTS_DISABLED_ERROR
 from artemis.config.settings import (
+    is_adb_key_events_disabled,
     is_adb_launch_app_disabled,
     is_non_invasive_mode,
     is_pure_visual_input_mode,
@@ -59,6 +61,7 @@ NON_INVASIVE_EXCLUDED_ACTIONS: frozenset[str] = NON_INVASIVE_BASE_EXCLUDED_ACTIO
     {
         "manage_app",
         "input_text",
+        "press_key",
     }
 )
 
@@ -149,11 +152,12 @@ class AdbActuator:
         caps = set(DEVICE_ACTIONS)
         if is_non_invasive_mode():
             caps -= NON_INVASIVE_BASE_EXCLUDED_ACTIONS
-            caps.discard("press_key")
         if is_adb_launch_app_disabled():
             caps.discard("manage_app")
         if is_pure_visual_input_mode():
             caps.discard("input_text")
+        if is_adb_key_events_disabled():
+            caps.discard("press_key")
         return frozenset(caps)
 
     def extensions(self) -> list[ExtensionTool]:
@@ -302,12 +306,10 @@ class AdbActuator:
         )
 
     async def press_key(self, key: str) -> ActionResult:
-        if self._enforce_non_invasive and is_non_invasive_mode():
+        if self._enforce_non_invasive and is_adb_key_events_disabled():
             return ActionResult.failure(
                 "press_key",
-                "Direct key event injection (press_key) is disabled in non-invasive mode on "
-                "the ADB actuator. Use visual touch gestures (click or swipe on the on-screen "
-                "navigation bar or virtual keyboard) instead.",
+                ADB_KEY_EVENTS_DISABLED_ERROR,
                 code=ActionCode.UNSUPPORTED,
             )
         key_str = str(key).lower()

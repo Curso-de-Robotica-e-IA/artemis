@@ -198,6 +198,39 @@ def test_flash_without_manage_app_drops_app_launching():
     assert "**Do not determine element coordinates based on guesswork.**" in out
 
 
+def _assert_device_agnostic_gboard_rules(out: str) -> None:
+    assert "**Virtual Gboard Layout & State Rules**" in out
+    assert "Locate the visual center of each key directly from the current screenshot" in out
+    assert "normalized `0–1000` coordinate space" in out
+    assert "Top letter row: `q w e r t y u i o p` (from left to right)." in out
+    assert "Middle letter row: `a s d f g h j k l` (from left to right)." in out
+    assert (
+        "Bottom letter row: `Shift (↑)` on the far left, `z x c v b n m` in the center, "
+        "and `Backspace (⌫)` on the far right." in out
+    )
+    assert (
+        "Bottom utility bar (always below the `z–m` row and above the Android navigation bar): "
+        "`?123` / `ABC` on the left, the wide `Space` bar in the center "
+        "(never tap the `z–m` letter row above it), and `Search/Enter` on the right." in out
+    )
+    assert (
+        "Gboard automatically reverts to lowercase after typing 1 uppercase letter: "
+        "tap `Shift (↑)` ONCE, tap the desired uppercase letter on the next turn, "
+        "and never tap `Shift` again to disable uppercase." in out
+    )
+    symbol_rule = (
+        "If the keyboard accidentally enters symbol mode (`?123` / `@ # $`), "
+        "tap the `ABC` key at the bottom-left of the utility bar "
+        "before continuing to type letters."
+    )
+    assert symbol_rule in out
+    start = out.index("**Virtual Gboard Layout & State Rules**")
+    end = out.index(symbol_rule) + len(symbol_rule)
+    gboard_section = out[start:end]
+    assert re.search(r"\b[xy]\s*[≈=~:]\s*\d+", gboard_section) is None
+    assert re.search(r"\[\s*\d+\s*,\s*\d+\s*\]", gboard_section) is None
+
+
 def test_flash_without_input_text_teaches_physical_virtual_keyboard():
     out = _render_flash(FLASH_FULL - {"input_text"})
     assert not _tool_refs(out, "input_text")
@@ -206,6 +239,7 @@ def test_flash_without_input_text_teaches_physical_virtual_keyboard():
     assert "**Open Virtual Keyboard**" in out
     assert "**Key-by-Key Physical Typing**" in out
     assert "never batch multiple keys or buttons in `click_sequence`" in out
+    _assert_device_agnostic_gboard_rules(out)
 
 
 def test_operator_without_input_text_teaches_physical_virtual_keyboard():
@@ -220,6 +254,7 @@ def test_operator_without_input_text_teaches_physical_virtual_keyboard():
     assert "**On-Screen Virtual Keyboard Typing**" in out
     assert "**Open Virtual Keyboard**" in out
     assert "**Key-by-Key Physical Typing**" in out
+    _assert_device_agnostic_gboard_rules(out)
 
 
 def test_flash_without_wait_for_delay_drops_timed_waiting():
@@ -265,6 +300,8 @@ def test_flash_standard_adb_mode_unchanged_and_omits_pure_visual_rules():
     )
     assert "**Visual Navigation Only**" not in out
     assert "**On-Screen Virtual Keyboard Typing**" not in out
+    assert "**Virtual Gboard Layout & State Rules**" not in out
+    assert "**On-Screen Navigation Bar & Keyboard Action Keys Only**" not in out
     assert "**Splash / Loading Screen Wait**" not in out
     assert "tap at most one key or calculator button per turn" not in out
     assert "{%" not in out
@@ -346,11 +383,13 @@ def test_flash_pure_visual_omitted_tool_leaves_no_reference(omitted_tool):
 
     expected_fallbacks = {
         "swipe": "scroll upward from the Home screen",
-        "press_key": "press `HOME` or use the on-screen Home/Back navigation control",
+        "press_key": "tap the visible on-screen Home (`○`) or Back (`<`) navigation bar icon",
         "click_sequence": "never batch multiple keys or buttons in a single turn",
         "wait_for_delay": "do NOT wait for the keyboard to appear",
     }
     assert expected_fallbacks[omitted_tool] in out
+    if omitted_tool == "press_key":
+        assert "**On-Screen Navigation Bar & Keyboard Action Keys Only**" in out
     if omitted_tool == "wait_for_delay":
         assert (
             "do NOT blindly tap where controls are expected—wait for the app "

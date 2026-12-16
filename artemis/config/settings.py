@@ -550,10 +550,19 @@ class Settings(BaseSettings):
             "RFNIT_PURE_VISUAL_INPUT."
         ),
     )
+    DISABLE_ADB_KEY_EVENTS: bool | None = Field(
+        default=None,
+        description=(
+            "If True, disables ADB/hardware press_key events (HOME, BACK, RECENTS, ENTER), "
+            "forcing the agent to tap on-screen Android navigation bar icons and virtual "
+            "keyboard action keys instead. If unset (None), follows RFNIT_PURE_VISUAL_INPUT."
+        ),
+    )
 
     @field_validator(
         "RFNIT_PURE_VISUAL_INPUT",
         "DISABLE_ADB_LAUNCH_APP",
+        "DISABLE_ADB_KEY_EVENTS",
         "VISION_COORD_GRID",
         mode="before",
     )
@@ -1012,6 +1021,22 @@ def is_adb_launch_app_disabled(*, default_non_invasive: bool = False) -> bool:
     if env_flag is not None:
         return env_flag
     configured = getattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
+    if configured is not None:
+        return bool(configured)
+    return is_pure_visual_input_mode(default_non_invasive=default_non_invasive)
+
+
+def is_adb_key_events_disabled(*, default_non_invasive: bool = False) -> bool:
+    """Returns whether ADB/hardware ``press_key`` events are disabled.
+
+    Checks ``DISABLE_ADB_KEY_EVENTS`` in env, then
+    ``settings.DISABLE_ADB_KEY_EVENTS``; when unset (``None``), follows
+    :func:`is_pure_visual_input_mode`.
+    """
+    env_flag = _parse_env_bool(os.environ.get("DISABLE_ADB_KEY_EVENTS"))
+    if env_flag is not None:
+        return env_flag
+    configured = getattr(settings, "DISABLE_ADB_KEY_EVENTS", None)
     if configured is not None:
         return bool(configured)
     return is_pure_visual_input_mode(default_non_invasive=default_non_invasive)

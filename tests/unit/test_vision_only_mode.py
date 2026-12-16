@@ -714,11 +714,13 @@ async def test_non_invasive_disables_manage_app_and_enforces_human_visual_hierar
         "RFNIT_PURE_VISUAL_INPUT",
         "PURE_VISUAL_INPUT",
         "DISABLE_ADB_LAUNCH_APP",
+        "DISABLE_ADB_KEY_EVENTS",
         "USE_PHYSICAL_CAMERA",
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
     monkeypatch.setattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
+    monkeypatch.setattr(settings, "DISABLE_ADB_KEY_EVENTS", None)
     monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", False)
 
     ctx = ArtemisContext(
@@ -757,15 +759,13 @@ async def test_non_invasive_disables_manage_app_and_enforces_human_visual_hierar
         assert "wait_for_text" not in actuator.capabilities()
         assert "focus_and_clear_text" not in actuator.capabilities()
         assert "erase_one_char" not in actuator.capabilities()
-        if backend == "http":
-            assert "press_key" in actuator.capabilities()
-        else:
-            assert "press_key" not in actuator.capabilities()
+        assert "press_key" not in actuator.capabilities()
 
         # Calling excluded actions directly returns UNSUPPORTED without invoking ADB
         for res in (
             await actuator.manage_app("launch", "Settings"),
             await actuator.input_text("Settings"),
+            await actuator.press_key("BACK"),
             await actuator.open_link("https://example.com"),
             await actuator.wait_for_text("Settings"),
             await actuator.focus_and_clear_text(400, 300),
@@ -774,29 +774,27 @@ async def test_non_invasive_disables_manage_app_and_enforces_human_visual_hierar
             assert not res.ok
             assert res.code.value == "UNSUPPORTED"
 
-        if backend != "http":
-            res_key = await actuator.press_key("BACK")
-            assert not res_key.ok
-            assert res_key.code.value == "UNSUPPORTED"
-
         assert await actuator.get_ui_elements() == []
 
-        # 2. Operator tools & prompt exclude manage_app, input_text, and run_adb_command, and teach physical navigation/typing
+        # 2. Operator tools & prompt exclude manage_app, input_text, press_key, and run_adb_command, and teach physical navigation/typing
         op_tools = resolve_operator_prompt_tools(ctx)
         assert "manage_app" not in op_tools
         assert "input_text" not in op_tools
+        assert "press_key" not in op_tools
         assert "run_adb_command" not in op_tools
         assert "manage_task" not in op_tools
 
         op_node = OperatorNode(ctx)
         assert "manage_app" not in op_node._available_device_actions()
         assert "input_text" not in op_node._available_device_actions()
+        assert "press_key" not in op_node._available_device_actions()
 
         op_prompt = apply_operator_prompt_contract(
             load_operator_prompts()["main_template"], available_tools=op_tools
         )
         assert "manage_app" not in op_prompt
         assert "input_text" not in op_prompt
+        assert "press_key" not in op_prompt
         assert "run_adb_command" not in op_prompt
         assert "**Visual Navigation Only**" in op_prompt
         assert "**Visual Screen Inspection**" in op_prompt
@@ -805,17 +803,20 @@ async def test_non_invasive_disables_manage_app_and_enforces_human_visual_hierar
         assert "**On-Screen Virtual Keyboard Typing**" in op_prompt
         assert "**Open Virtual Keyboard**" in op_prompt
         assert "**Key-by-Key Physical Typing**" in op_prompt
+        assert "**On-Screen Navigation Bar & Keyboard Action Keys Only**" in op_prompt
 
-        # 3. FlashRunner tools & prompt exclude manage_app and input_text, and teach physical navigation/typing
+        # 3. FlashRunner tools & prompt exclude manage_app, input_text, and press_key, and teach physical navigation/typing
         with patch("artemis.controllers.unified_controller.get_driver"):
             runner = FlashRunner(ctx, goal="Open Calculator")
             flash_tools = runner._get_tools()
             flash_tool_names = [t.name for t in flash_tools]
             assert "manage_app" not in flash_tool_names
             assert "input_text" not in flash_tool_names
+            assert "press_key" not in flash_tool_names
             flash_prompt = runner._render_system_prompt(flash_tools)
             assert "manage_app" not in flash_prompt
             assert "input_text" not in flash_prompt
+            assert "press_key" not in flash_prompt
             assert "**Visual Navigation Only**" in flash_prompt
             assert "**Priority 1 — Home Screen**" in flash_prompt
             assert "**Priority 2 — App Drawer**" in flash_prompt
@@ -823,6 +824,7 @@ async def test_non_invasive_disables_manage_app_and_enforces_human_visual_hierar
             assert "**On-Screen Virtual Keyboard Typing**" in flash_prompt
             assert "**Open Virtual Keyboard**" in flash_prompt
             assert "**Key-by-Key Physical Typing**" in flash_prompt
+            assert "**On-Screen Navigation Bar & Keyboard Action Keys Only**" in flash_prompt
 
         # 4. Planner system prompt omits App Management / ADB shell and teaches physical navigation & virtual keyboard typing
         planner_data = json.loads(
@@ -835,6 +837,7 @@ async def test_non_invasive_disables_manage_app_and_enforces_human_visual_hierar
         assert "Executing arbitrary ADB shell commands" not in cap_block
         assert "Visual App Discovery & Launching (Human Navigation Hierarchy)" in cap_block
         assert "Physical Virtual Keyboard Typing" in cap_block
+        assert "On-Screen Navigation Bar & Keyboard Action Keys Only" in cap_block
 
 
 @pytest.mark.asyncio
@@ -869,10 +872,12 @@ async def test_non_invasive_blocks_direct_adb_xml_subagents_and_tools(monkeypatc
         "RFNIT_PURE_VISUAL_INPUT",
         "PURE_VISUAL_INPUT",
         "DISABLE_ADB_LAUNCH_APP",
+        "DISABLE_ADB_KEY_EVENTS",
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
     monkeypatch.setattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
+    monkeypatch.setattr(settings, "DISABLE_ADB_KEY_EVENTS", None)
     monkeypatch.setenv("USE_PHYSICAL_CAMERA", "false")
     monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", False)
     monkeypatch.setenv(ENV_VISION_ONLY_MODE, "true")
@@ -1170,25 +1175,35 @@ async def test_launch_vs_typing_separation_in_physical_camera_vision_only_mode(m
         Path("artemis/agents/planner/planner.json").read_text(encoding="utf-8")
     )
 
-    # 1. Default (flags unset): both manage_app and input_text disabled
-    for key in ("RFNIT_PURE_VISUAL_INPUT", "PURE_VISUAL_INPUT", "DISABLE_ADB_LAUNCH_APP"):
+    # 1. Default (flags unset): manage_app, input_text, and press_key disabled
+    for key in (
+        "RFNIT_PURE_VISUAL_INPUT",
+        "PURE_VISUAL_INPUT",
+        "DISABLE_ADB_LAUNCH_APP",
+        "DISABLE_ADB_KEY_EVENTS",
+    ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
     monkeypatch.setattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
+    monkeypatch.setattr(settings, "DISABLE_ADB_KEY_EVENTS", None)
 
     http_act = HttpTouchActuator(ctx)
     ctx.actuator = http_act
     validate_actuator(http_act)
     assert "manage_app" not in http_act.capabilities()
     assert "input_text" not in http_act.capabilities()
+    assert "press_key" not in http_act.capabilities()
     assert "manage_app" not in resolve_operator_prompt_tools(ctx)
     assert "input_text" not in resolve_operator_prompt_tools(ctx)
+    assert "press_key" not in resolve_operator_prompt_tools(ctx)
     assert "manage_app" not in OperatorNode(ctx)._available_device_actions()
     assert "input_text" not in OperatorNode(ctx)._available_device_actions()
+    assert "press_key" not in OperatorNode(ctx)._available_device_actions()
     with patch("artemis.controllers.unified_controller.get_driver"):
         flash_names = [t.name for t in FlashRunner(ctx, goal="Search")._get_tools()]
     assert "manage_app" not in flash_names
     assert "input_text" not in flash_names
+    assert "press_key" not in flash_names
 
     # 2. Launch-vs-typing separation: DISABLE_ADB_LAUNCH_APP=true + RFNIT_PURE_VISUAL_INPUT=false
     monkeypatch.setenv("DISABLE_ADB_LAUNCH_APP", "true")

@@ -67,6 +67,7 @@ def _reset_persistent_physical_camera(monkeypatch):
     monkeypatch.delenv("RFNIT_PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("DISABLE_ADB_LAUNCH_APP", raising=False)
+    monkeypatch.delenv("DISABLE_ADB_KEY_EVENTS", raising=False)
     monkeypatch.setenv("PHYSICAL_CAMERA_FLUSH_FRAMES", str(touch_server._CAMERA_FLUSH_FRAMES))
     monkeypatch.setenv("PHYSICAL_CAMERA_DRAIN_MS", "0")
     monkeypatch.setenv("PHYSICAL_CAMERA_SETTLE_MS", "0")
@@ -83,6 +84,7 @@ def _reset_persistent_physical_camera(monkeypatch):
     monkeypatch.setattr(settings, "PHYSICAL_CAMERA_FOURCC", None)
     monkeypatch.setattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
     monkeypatch.setattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
+    monkeypatch.setattr(settings, "DISABLE_ADB_KEY_EVENTS", None)
     monkeypatch.setattr(settings, "PHYSICAL_CAMERA_FLUSH_FRAMES", touch_server._CAMERA_FLUSH_FRAMES)
     monkeypatch.setattr(settings, "PHYSICAL_CAMERA_DRAIN_MS", 0)
     monkeypatch.setattr(settings, "PHYSICAL_CAMERA_SETTLE_MS", 0)
@@ -121,7 +123,7 @@ def _make_client(app) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=transport, base_url="http://testserver")
 
 
-def test_actuator_protocol_and_capabilities(test_context: ArtemisContext, touch_app):
+def test_actuator_protocol_and_capabilities(test_context: ArtemisContext, touch_app, monkeypatch):
     from artemis.mcp.actuators.adb import NON_INVASIVE_EXCLUDED_ACTIONS
 
     client = _make_client(touch_app)
@@ -137,8 +139,12 @@ def test_actuator_protocol_and_capabilities(test_context: ArtemisContext, touch_
     assert "wait_for_text" not in actuator.capabilities()
     assert "focus_and_clear_text" not in actuator.capabilities()
     assert "erase_one_char" not in actuator.capabilities()
-    assert "press_key" in actuator.capabilities()
+    assert "press_key" not in actuator.capabilities()
     # Contract validation must pass with zero violations
+    validate_actuator(actuator)
+
+    monkeypatch.setenv("DISABLE_ADB_KEY_EVENTS", "false")
+    assert "press_key" in actuator.capabilities()
     validate_actuator(actuator)
 
 
@@ -232,6 +238,7 @@ async def test_touch_routes_delegation(
 async def test_text_and_key_routes(
     test_context: ArtemisContext,
     touch_app,
+    monkeypatch,
 ):
     async with _make_client(touch_app) as http_client:
         with patch(
@@ -270,7 +277,12 @@ async def test_text_and_key_routes(
             # 5. UI elements query returns empty list without touching device
             assert await actuator.get_ui_elements() == []
 
-            # 6. Press key (/press-key) remains supported on HTTP Touch API
+            # 6. Press key is disabled by default in pure visual mode, and works when DISABLE_ADB_KEY_EVENTS=false
+            res_pk_disabled = await actuator.press_key("BACK")
+            assert not res_pk_disabled.ok
+            assert res_pk_disabled.code == ActionCode.UNSUPPORTED
+
+            monkeypatch.setenv("DISABLE_ADB_KEY_EVENTS", "false")
             res_pk = await actuator.press_key("BACK")
             assert res_pk.ok
 

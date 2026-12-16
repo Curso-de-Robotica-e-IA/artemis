@@ -21,7 +21,9 @@ from typing import Any
 import httpx
 
 from artemis.clients.http_screenshot import fetch_http_screenshot
+from artemis.config.constants import ADB_KEY_EVENTS_DISABLED_ERROR
 from artemis.config.settings import (
+    is_adb_key_events_disabled,
     is_adb_launch_app_disabled,
     is_physical_camera_enabled,
     is_pure_visual_input_mode,
@@ -87,16 +89,18 @@ class HttpTouchActuator(AdbActuator):
 
         Deep links (``open_link``), UI-tree text polling (``wait_for_text``), and
         keyevent/UI-tree text clearing (``focus_and_clear_text``, ``erase_one_char``)
-        are excluded so the agent operates non-invasively. ``manage_app`` and
-        ``input_text`` are excluded by default and controlled independently by
-        ``DISABLE_ADB_LAUNCH_APP`` and ``RFNIT_PURE_VISUAL_INPUT``.
-        ``press_key`` remains supported through the HTTP Touch API ``/press-key`` route.
+        are excluded so the agent operates non-invasively. ``manage_app``,
+        ``input_text``, and ``press_key`` are excluded by default and controlled
+        independently by ``DISABLE_ADB_LAUNCH_APP``, ``RFNIT_PURE_VISUAL_INPUT``,
+        and ``DISABLE_ADB_KEY_EVENTS``.
         """
         caps = set(DEVICE_ACTIONS - NON_INVASIVE_BASE_EXCLUDED_ACTIONS)
         if is_adb_launch_app_disabled(default_non_invasive=True):
             caps.discard("manage_app")
         if is_pure_visual_input_mode(default_non_invasive=True):
             caps.discard("input_text")
+        if is_adb_key_events_disabled(default_non_invasive=True):
+            caps.discard("press_key")
         return frozenset(caps)
 
     async def manage_app(self, action: str, app_name: str) -> ActionResult:
@@ -365,6 +369,13 @@ class HttpTouchActuator(AdbActuator):
         )
 
     async def press_key(self, key: str) -> ActionResult:
+        """Routes key events to the Touch API when ``DISABLE_ADB_KEY_EVENTS=false``."""
+        if is_adb_key_events_disabled(default_non_invasive=True):
+            return ActionResult.failure(
+                "press_key",
+                ADB_KEY_EVENTS_DISABLED_ERROR,
+                code=ActionCode.UNSUPPORTED,
+            )
         if err := await self._ensure_device_configured():
             return err
         return await self._post("/press-key", {"key": key}, action="press_key")

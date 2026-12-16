@@ -82,6 +82,13 @@ ENV_VISION_ONLY_MODE = "VISION_ONLY_MODE"
 VISION_ONLY_NOTICE = (
     "(Vision-only mode enabled: operate using visual coordinates [0-1000] only.)"
 )
+ADB_KEY_EVENTS_DISABLED_ERROR = (
+    "Direct ADB/hardware key event injection (press_key) is disabled (DISABLE_ADB_KEY_EVENTS). "
+    "Do not call press_key or hardware BACK/HOME/RECENTS/ENTER events. "
+    "Instead, tap the visible on-screen Android navigation bar icons at the bottom of the screen "
+    "(Back <, Home ○, Recents ▢) or tap the virtual keyboard's on-screen action key "
+    "(Search / Enter / Go / Done)."
+)
 
 
 # ==============================================================================

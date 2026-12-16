@@ -169,6 +169,7 @@ class OperatorNode:
         """
         from artemis.config.agent import is_tool_denylisted
         from artemis.config.settings import (
+            is_adb_key_events_disabled,
             is_adb_launch_app_disabled,
             is_non_invasive_mode,
             is_pure_visual_input_mode,
@@ -197,6 +198,8 @@ class OperatorNode:
             actions.discard("manage_app")
         if is_pure_visual_input_mode():
             actions.discard("input_text")
+        if is_adb_key_events_disabled():
+            actions.discard("press_key")
 
         actions = {name for name in actions if not is_tool_denylisted(self.ctx, name, "operator")}
         return frozenset(actions)
@@ -683,9 +686,21 @@ class OperatorNode:
                                     )
                                 )
                     else:
+                        from artemis.config.constants import ADB_KEY_EVENTS_DISABLED_ERROR
+                        from artemis.config.settings import is_adb_key_events_disabled
+                        from artemis.mcp.action_names import OPERATOR_ACTION_TO_CANONICAL
+
+                        normalized_raw = normalize_name(tool_name).lower()
+                        canonical_name = OPERATOR_ACTION_TO_CANONICAL.get(
+                            normalized_raw, normalized_raw
+                        )
                         other_tool_failed = True
-                        other_tool_failure_msg = f"Tool {tool_name} not supported"
-                        results.append((f"Error: Tool {tool_name} not supported", "error"))
+                        if canonical_name == "press_key" and is_adb_key_events_disabled():
+                            other_tool_failure_msg = ADB_KEY_EVENTS_DISABLED_ERROR
+                            results.append((ADB_KEY_EVENTS_DISABLED_ERROR, "error"))
+                        else:
+                            other_tool_failure_msg = f"Tool {tool_name} not supported"
+                            results.append((f"Error: Tool {tool_name} not supported", "error"))
 
                 for tc, (content, status) in zip(other_calls, results):
                     # A step screenshot (content blocks) travels in the carrier

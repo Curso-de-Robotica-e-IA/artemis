@@ -36,11 +36,14 @@ import json
 from pathlib import Path
 from typing import Any
 
+from artemis.config.constants import ADB_KEY_EVENTS_DISABLED_ERROR
+from artemis.config.settings import is_adb_key_events_disabled
 from artemis.core.tool_failure import ToolFailure, is_tool_failure
 from artemis.context import ArtemisContext
 from artemis.controllers.unified_controller import UnifiedMobileController
 from artemis.data_engine.trace import TraceSpan
 from artemis.mcp.action_manifest import OPTIONAL_ACTIONS, REQUIRED_ACTIONS
+from artemis.mcp.action_names import OPERATOR_ACTION_TO_CANONICAL
 from artemis.mcp.action_specs import exception_prefix
 from artemis.mcp.action_session import ActionSession, get_action_session
 from artemis.mcp.action_types import ActionCode, ActionResult
@@ -140,6 +143,17 @@ class McpActionExecutor:
         shows).
         """
         raw_name = name.split(":")[-1] if ":" in name else name
+
+        normalized_raw = raw_name.lower()
+        canonical_name = OPERATOR_ACTION_TO_CANONICAL.get(normalized_raw, normalized_raw)
+        if canonical_name == "press_key" and is_adb_key_events_disabled():
+            return ToolExecutionResult(
+                tool_call_id=tool_call_id,
+                tool_name=name,
+                status="error",
+                text_summary=ADB_KEY_EVENTS_DISABLED_ERROR,
+                metadata={"code": ActionCode.UNSUPPORTED.value},
+            )
 
         if raw_name in AGENT_TOOL_NAMES:
             return await self._execute_agent_tool(raw_name, name, args, tool_call_id, state)

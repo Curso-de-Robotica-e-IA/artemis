@@ -216,6 +216,7 @@ def resolve_operator_prompt_tools(ctx: ArtemisContext) -> frozenset[str]:
 
     from artemis.config.agent import is_explorer_enabled, is_tool_denylisted
     from artemis.config.settings import (
+        is_adb_key_events_disabled,
         is_adb_launch_app_disabled,
         is_non_invasive_mode,
         is_pure_visual_input_mode,
@@ -254,8 +255,8 @@ def resolve_operator_prompt_tools(ctx: ArtemisContext) -> frozenset[str]:
 
     # In non-invasive mode (HTTP Touch API or VISION_ONLY_MODE), strip system-channel
     # shortcuts (run_adb_command, manage_task, open_link, ...) while letting
-    # manage_app and input_text be toggled independently via DISABLE_ADB_LAUNCH_APP
-    # and RFNIT_PURE_VISUAL_INPUT.
+    # manage_app, input_text, and press_key be toggled independently via
+    # DISABLE_ADB_LAUNCH_APP, RFNIT_PURE_VISUAL_INPUT, and DISABLE_ADB_KEY_EVENTS.
     if is_non_invasive_mode():
         available -= NON_INVASIVE_BASE_EXCLUDED_ACTIONS
         available.difference_update(_PRE_DECISION_ADB_TOOLS)
@@ -263,6 +264,8 @@ def resolve_operator_prompt_tools(ctx: ArtemisContext) -> frozenset[str]:
         available.discard("manage_app")
     if is_pure_visual_input_mode():
         available.discard("input_text")
+    if is_adb_key_events_disabled():
+        available.discard("press_key")
 
     available = {name for name in available if not is_tool_denylisted(ctx, name, "operator")}
 

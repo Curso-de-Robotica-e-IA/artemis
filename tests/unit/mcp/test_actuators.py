@@ -37,8 +37,10 @@ def _isolate_camera_visual_flags(monkeypatch):
     monkeypatch.delenv("RFNIT_PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("DISABLE_ADB_LAUNCH_APP", raising=False)
+    monkeypatch.delenv("DISABLE_ADB_KEY_EVENTS", raising=False)
     monkeypatch.setattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
     monkeypatch.setattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
+    monkeypatch.setattr(settings, "DISABLE_ADB_KEY_EVENTS", None)
 
 
 @pytest.fixture
@@ -213,8 +215,10 @@ async def test_pure_visual_input_mode_hides_and_blocks_manage_app_and_input_text
     monkeypatch.delenv("RFNIT_PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("DISABLE_ADB_LAUNCH_APP", raising=False)
+    monkeypatch.delenv("DISABLE_ADB_KEY_EVENTS", raising=False)
     monkeypatch.setattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
     monkeypatch.setattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
+    monkeypatch.setattr(settings, "DISABLE_ADB_KEY_EVENTS", None)
     assert act.capabilities() == DEVICE_ACTIONS
 
     # 2. Physical camera active with flags unset -> pure visual mode auto-enables.
@@ -223,7 +227,8 @@ async def test_pure_visual_input_mode_hides_and_blocks_manage_app_and_input_text
     caps = act.capabilities()
     assert "manage_app" not in caps
     assert "input_text" not in caps
-    assert {"click", "click_sequence", "swipe", "long_press", "press_key"} <= caps
+    assert "press_key" not in caps
+    assert {"click", "click_sequence", "swipe", "long_press"} <= caps
     validate_actuator(act)
 
     res_launch = await act.manage_app("launch", "Play Store")
@@ -233,6 +238,10 @@ async def test_pure_visual_input_mode_hides_and_blocks_manage_app_and_input_text
     res_type = await act.input_text("spotify")
     assert not res_type.ok
     assert res_type.code is ActionCode.UNSUPPORTED
+
+    res_key = await act.press_key("BACK")
+    assert not res_key.ok
+    assert res_key.code is ActionCode.UNSUPPORTED
 
     # 3. Explicit override RFNIT_PURE_VISUAL_INPUT=false restores both tools even with physical camera.
     monkeypatch.setenv("RFNIT_PURE_VISUAL_INPUT", "false")

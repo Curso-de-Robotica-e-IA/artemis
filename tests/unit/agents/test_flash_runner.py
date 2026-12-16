@@ -58,11 +58,13 @@ def test_flash_runner_tools_initialization(mock_context, monkeypatch):
     monkeypatch.delenv("RFNIT_PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("DISABLE_ADB_LAUNCH_APP", raising=False)
+    monkeypatch.delenv("DISABLE_ADB_KEY_EVENTS", raising=False)
     monkeypatch.setattr(settings, "VISION_ONLY_MODE", False)
     monkeypatch.setattr(settings, "ARTEMIS_ACTUATOR_BACKEND", "adb")
     monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", False)
     monkeypatch.setattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
     monkeypatch.setattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
+    monkeypatch.setattr(settings, "DISABLE_ADB_KEY_EVENTS", None)
     with patch("artemis.controllers.unified_controller.get_driver"):
         runner = FlashRunner(mock_context, goal="Test Open Settings")
         tools = runner._get_tools()
@@ -115,11 +117,13 @@ def test_flash_runner_pure_visual_input_mode_hides_launch_and_input_text_and_tea
     monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
     monkeypatch.delenv("RFNIT_PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("DISABLE_ADB_LAUNCH_APP", raising=False)
+    monkeypatch.delenv("DISABLE_ADB_KEY_EVENTS", raising=False)
     monkeypatch.setattr(settings, "VISION_ONLY_MODE", False)
     monkeypatch.setattr(settings, "ARTEMIS_ACTUATOR_BACKEND", "adb")
     monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", True)
     monkeypatch.setattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
     monkeypatch.setattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
+    monkeypatch.setattr(settings, "DISABLE_ADB_KEY_EVENTS", None)
     with patch("artemis.controllers.unified_controller.get_driver"):
         runner = FlashRunner(mock_context, goal="Open Spotify and search Lo-Fi")
         tools = runner._get_tools()
@@ -127,13 +131,15 @@ def test_flash_runner_pure_visual_input_mode_hides_launch_and_input_text_and_tea
         tool_names = [t.name for t in tools]
         assert "manage_app" not in tool_names
         assert "input_text" not in tool_names
+        assert "press_key" not in tool_names
         assert "wait_for_delay" in tool_names
-        assert {"click", "click_sequence", "long_press", "swipe", "press_key"} <= set(tool_names)
+        assert {"click", "click_sequence", "long_press", "swipe"} <= set(tool_names)
 
         prompt = runner._render_system_prompt(tools)
         assert "**App Launching**" not in prompt
         assert "`manage_app`" not in prompt
         assert "`input_text`" not in prompt
+        assert "`press_key`" not in prompt
         assert "**Visual Navigation Only**" in prompt
 
         p1 = prompt.index("**Priority 1 — Home Screen**")
@@ -156,7 +162,8 @@ def test_flash_runner_pure_visual_input_mode_hides_launch_and_input_text_and_tea
             "near neighboring app icons" in prompt
         )
         assert "do NOT tap `OK` or `Allow`" in prompt
-        assert "immediately press `HOME` or `BACK` using `press_key`" in prompt
+        assert "tap the visible on-screen Home (`○`) or Back (`<`) navigation bar icon" in prompt
+        assert "**On-Screen Navigation Bar & Keyboard Action Keys Only**" in prompt
         assert "**Splash / Loading Screen Wait**" in prompt
         assert (
             "do NOT blindly tap where controls are expected—call `wait_for_delay` "
@@ -209,7 +216,7 @@ def test_flash_runner_pure_visual_input_mode_hides_launch_and_input_text_and_tea
             "to finish loading before tapping controls" in prompt_without_wait
         )
 
-        for omitted in ("swipe", "press_key", "click_sequence"):
+        for omitted in ("swipe", "click_sequence"):
             omitted_prompt = runner._render_system_prompt(
                 [t for t in tools if t.name != omitted]
             )
@@ -718,10 +725,12 @@ async def test_flash_runner_nudges_pure_visual_text_only_typing_intent_and_conti
     monkeypatch.setenv("USE_PHYSICAL_CAMERA", "true")
     monkeypatch.delenv("RFNIT_PURE_VISUAL_INPUT", raising=False)
     monkeypatch.delenv("DISABLE_ADB_LAUNCH_APP", raising=False)
+    monkeypatch.delenv("DISABLE_ADB_KEY_EVENTS", raising=False)
     monkeypatch.setenv("VISION_ONLY_MODE", "true")
     monkeypatch.setattr(settings, "USE_PHYSICAL_CAMERA", True)
     monkeypatch.setattr(settings, "RFNIT_PURE_VISUAL_INPUT", None)
     monkeypatch.setattr(settings, "DISABLE_ADB_LAUNCH_APP", None)
+    monkeypatch.setattr(settings, "DISABLE_ADB_KEY_EVENTS", None)
     monkeypatch.setattr(settings, "VISION_ONLY_MODE", True)
 
     seen_tail_texts: list[list[str]] = []

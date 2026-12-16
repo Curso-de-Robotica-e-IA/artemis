@@ -23,6 +23,8 @@ import base64
 import json
 from pathlib import Path
 
+from artemis.config.constants import ADB_KEY_EVENTS_DISABLED_ERROR
+from artemis.config.settings import is_adb_key_events_disabled
 from artemis.context import ArtemisContext
 from artemis.graph.state import State
 from artemis.mcp.action_names import to_canonical_call
@@ -89,6 +91,9 @@ async def exec_action(
         tool_name, wire_args = to_canonical_call(action_item, dims=(width, height))
     except ValueError as e:
         return False, str(e)
+
+    if tool_name == "press_key" and is_adb_key_events_disabled():
+        return False, ADB_KEY_EVENTS_DISABLED_ERROR
 
     try:
         res = await session.call(tool_name, wire_args)
