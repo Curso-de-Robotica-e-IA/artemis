@@ -43,6 +43,15 @@ import { RouterLink, RouterLinkActive } from '@angular/router';
         <span class="material-symbols-outlined tab-icon">space_dashboard</span>
         <span class="tab-label">Workspace</span>
       </a>
+      <a 
+        routerLink="/bench" 
+        routerLinkActive="active" 
+        class="nav-tab-btn"
+        title="Bancada Câmera (Multi-DUT): Perfis, Foco, Homografia e Leitura Visual"
+      >
+        <span class="material-symbols-outlined tab-icon">center_focus_strong</span>
+        <span class="tab-label">Bancada / Foco</span>
+      </a>
     </nav>
   `,
   changeDetection: ChangeDetectionStrategy.Eager,

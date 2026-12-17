@@ -4392,6 +4392,96 @@ $text-light: #94a3b8;
       gap: 12px;
       animation: fadeIn 0.22s cubic-bezier(0.4, 0, 0.2, 1);
 
+      .execution-mode-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 10px;
+
+        .execution-mode-toggle {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          padding: 4px;
+          background: rgba(255, 255, 255, 0.78);
+          backdrop-filter: blur(12px);
+          -webkit-backdrop-filter: blur(12px);
+          border: 1px solid rgba(203, 213, 225, 0.85);
+          border-radius: 12px;
+          box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+
+          .execution-mode-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 7px 13px;
+            border: none;
+            border-radius: 9px;
+            background: transparent;
+            color: #475569;
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.18s ease;
+
+            .mode-icon {
+              font-size: 16px;
+            }
+
+            &:hover:not(.active) {
+              background: rgba(241, 245, 249, 0.9);
+              color: #0f172a;
+            }
+
+            &.active {
+              background: #0f172a;
+              color: #ffffff;
+              box-shadow: 0 3px 10px rgba(15, 23, 42, 0.18);
+            }
+          }
+        }
+
+        .execution-mode-pill-status {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          padding: 6px 12px;
+          border-radius: 999px;
+          font-size: 12px;
+          font-weight: 600;
+          border: 1px solid transparent;
+
+          .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            flex-shrink: 0;
+          }
+
+          &.ready {
+            background: rgba(236, 253, 245, 0.92);
+            border-color: rgba(167, 243, 208, 0.95);
+            color: #065f46;
+
+            .status-dot {
+              background: #10b981;
+              box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
+            }
+          }
+
+          &.pending {
+            background: rgba(255, 251, 235, 0.92);
+            border-color: rgba(253, 230, 138, 0.95);
+            color: #92400e;
+
+            .status-dot {
+              background: #f59e0b;
+            }
+          }
+        }
+      }
+
       .launcher-warning-bar {
         display: flex;
         align-items: center;

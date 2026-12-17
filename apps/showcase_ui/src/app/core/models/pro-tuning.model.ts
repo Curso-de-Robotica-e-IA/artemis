@@ -140,6 +140,13 @@ export interface ProTuningOptions {
 export interface ProTuningDefaults {
   verification_level?: string | null;
   explorer_mode?: string | null;
+  bench_calibrated?: boolean;
+  default_execution_mode?: 'smartwatch_bench' | 'android' | string;
+  bench_camera_source?: string | null;
+  bench_calibration_path?: string | null;
+  bench_active_profile?: string | null;
+  bench_active_profile_name?: string | null;
+  bench_device_type?: string | null;
 }
 
 export const DEFAULT_VERIFICATION_LEVEL: VerificationLevelId = 'final';

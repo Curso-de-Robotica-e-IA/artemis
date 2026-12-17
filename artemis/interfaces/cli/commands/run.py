@@ -137,8 +137,9 @@ async def execute_task(
 
     from shutil import which
 
-    from artemis.config.settings import is_non_invasive_mode
+    from artemis.config.settings import is_bench_vision_mode, is_non_invasive_mode
 
+    bench_mode = is_bench_vision_mode()
     non_invasive = is_non_invasive_mode()
     target_serial = (
         device_serial
@@ -147,18 +148,23 @@ async def execute_task(
         or os.environ.get("ANDROID_SERIAL")
         or os.environ.get("ARTEMIS_DEVICE_ID")
     )
-    if not target_serial and (not non_invasive or which("adb")):
-        try:
-            from artemis.runtime import device_pool
-
-            target_serial = device_pool.select_device()
-        except Exception:
-            target_serial = None
-
-    if target_serial:
+    if bench_mode:
         from artemis.context import DevicePlatform
 
-        config.for_device(DevicePlatform.ANDROID, target_serial)
+        config.for_device(DevicePlatform.SMARTWATCH_BENCH, target_serial or "smartwatch-bench")
+    else:
+        if not target_serial and (not non_invasive or which("adb")):
+            try:
+                from artemis.runtime import device_pool
+
+                target_serial = device_pool.select_device()
+            except Exception:
+                target_serial = None
+
+        if target_serial:
+            from artemis.context import DevicePlatform
+
+            config.for_device(DevicePlatform.ANDROID, target_serial)
 
     if graph_config_callbacks:
         config.with_graph_config_callbacks(graph_config_callbacks)

@@ -1,0 +1,813 @@
+<!--
+ Copyright 2026 Google LLC
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+
+<div class="bench-page">
+  <header class="bench-header">
+    <div class="header-title-group">
+      <div class="title-with-badge">
+        <h1>Bancada Câmera (Multi-DUT)</h1>
+        <span class="active-dut-pill">
+          <span class="material-symbols-outlined">{{ activeDeviceIcon() }}</span>
+          <span>Perfil ativo: <strong>{{ activeProfileName() }}</strong></span>
+        </span>
+      </div>
+      <p>
+        Inspeção óptica não invasiva (zero ADB / zero Xcode): perfis independentes, foco por Laplaciano, homografia 4 pontos e leitura visual direta via VLM.
+      </p>
+    </div>
+
+    <div class="connection-bar">
+      <!-- DUT Profile Switcher -->
+      <div class="field-group">
+        <label>Perfil de Dispositivo (DUT)</label>
+        <div class="profile-switcher" role="group" aria-label="Selecionar perfil de dispositivo">
+          @for (prof of profiles(); track prof.profile_id) {
+            <button
+              type="button"
+              class="profile-chip"
+              [class.active]="activeProfileId() === prof.profile_id"
+              [disabled]="isSwitchingProfile()"
+              (click)="selectProfile(prof.profile_id)"
+              [title]="prof.dut_context || prof.display_name"
+            >
+              <span class="material-symbols-outlined">
+                {{ prof.device_type === 'ios' ? 'smartphone' : prof.device_type === 'smartwatch' ? 'watch' : 'developer_board' }}
+              </span>
+              <span>{{ prof.display_name }}</span>
+            </button>
+          }
+        </div>
+      </div>
+
+      <div class="field-group">
+        <label for="bench-cam-source">Câmera</label>
+        <div class="cam-quick-wrap">
+          <input
+            id="bench-cam-source"
+            type="text"
+            [ngModel]="cameraSource()"
+            (ngModelChange)="cameraSource.set($event)"
+            placeholder="0 ou 1"
+          />
+          <button type="button" class="chip-btn" [class.active]="cameraSource() === '0'" (click)="cameraSource.set('0')">0</button>
+          <button type="button" class="chip-btn" [class.active]="cameraSource() === '1'" (click)="cameraSource.set('1')">1</button>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <label for="bench-backend">Backend</label>
+        <select
+          id="bench-backend"
+          [ngModel]="selectedBackend()"
+          (ngModelChange)="selectedBackend.set($event)"
+        >
+          <option value="auto">Auto (DSHOW)</option>
+          <option value="dshow">DirectShow</option>
+          <option value="msmf">MSMF</option>
+        </select>
+      </div>
+
+      @if (!isConnected()) {
+        <button type="button" class="btn-primary" [disabled]="isBusy()" (click)="connectCamera()">
+          <span class="material-symbols-outlined">videocam</span>
+          <span>{{ isBusy() ? 'Conectando...' : 'Conectar Câmera' }}</span>
+        </button>
+      } @else {
+        <button type="button" class="btn-danger" [disabled]="isBusy()" (click)="disconnectCamera()">
+          <span class="material-symbols-outlined">videocam_off</span>
+          <span>Desconectar</span>
+        </button>
+      }
+    </div>
+  </header>
+
+  @if (errorMessage()) {
+    <div class="banner banner-error">
+      <span class="material-symbols-outlined">error</span>
+      <span>{{ errorMessage() }}</span>
+    </div>
+  }
+  @if (feedbackMessage()) {
+    <div class="banner banner-ok">
+      <span class="material-symbols-outlined">check_circle</span>
+      <span>{{ feedbackMessage() }}</span>
+    </div>
+  }
+
+  <div class="bench-grid">
+    <!-- Left Column: Live Video Preview + Observe & Describe Panel -->
+    <div class="main-column">
+      <section class="card preview-card">
+        <div class="card-top">
+          <div class="card-title">
+            <span class="material-symbols-outlined">smart_display</span>
+            <h2>Visualização ao Vivo — {{ activeProfileName() }}</h2>
+          </div>
+
+          <div class="card-top-actions">
+            @if (!isCalibrating()) {
+              <button
+                type="button"
+                class="tool-pill tool-calibrate"
+                [disabled]="!isConnected()"
+                (click)="startCalibrationMode()"
+                title="Clique nos 4 cantos da tela para salvar a homografia do perfil ativo"
+              >
+                <span class="material-symbols-outlined">crop_free</span>
+                <span>Calibrar 4 Pontos</span>
+              </button>
+            } @else {
+              <button type="button" class="tool-pill" (click)="cancelCalibrationMode()">
+                Cancelar Calibração
+              </button>
+            }
+
+            <div class="view-toggle" role="group" aria-label="Modo de visualização">
+              <button
+                type="button"
+                class="toggle-pill"
+                [class.active]="!isCalibrating() && viewMode() === 'roi'"
+                (click)="setViewMode('roi')"
+              >
+                ROI Retificada
+              </button>
+              <button
+                type="button"
+                class="toggle-pill"
+                [class.active]="isCalibrating() || viewMode() === 'full'"
+                (click)="setViewMode('full')"
+              >
+                Câmera Completa
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4-Point Interactive Calibration Guide Strip -->
+        @if (isCalibrating()) {
+          <div class="calib-bar">
+            <div class="calib-status">
+              <span class="material-symbols-outlined">ads_click</span>
+              <span><strong>{{ calibNextPrompt() }}</strong> ({{ calibPoints().length }}/4)</span>
+            </div>
+            <div class="calib-actions">
+              <select
+                class="calib-shape-select"
+                [ngModel]="calibShape()"
+                (ngModelChange)="calibShape.set($event); calibPoints.set([])"
+              >
+                <option value="rect">Retangular (TL→TR→BR→BL)</option>
+                <option value="circle">Circular (12h→3h→6h→9h)</option>
+              </select>
+              <button
+                type="button"
+                class="tool-pill"
+                [disabled]="calibPoints().length === 0"
+                (click)="undoCalibrationPoint()"
+              >
+                Desfazer
+              </button>
+              <button
+                type="button"
+                class="tool-pill"
+                [disabled]="isSavingCalibration()"
+                (click)="resetHomographyCalibration()"
+              >
+                Frame Inteiro
+              </button>
+              <button
+                type="button"
+                class="btn-save-calib"
+                [disabled]="calibPoints().length !== 4 || isSavingCalibration()"
+                (click)="saveHomographyCalibration()"
+              >
+                {{ isSavingCalibration() ? 'Salvando...' : 'Salvar Homografia' }}
+              </button>
+            </div>
+          </div>
+        }
+
+        <!-- Preview Toolbar: Orientation + Zoom + Expand Fullscreen -->
+        <div class="preview-toolbar">
+          <div class="toolbar-group" role="group" aria-label="Orientação da câmera">
+            <span class="toolbar-label">Orientação</span>
+            @for (opt of rotationOptions; track opt.deg) {
+              <button
+                type="button"
+                class="tool-pill"
+                [class.active]="rotationDeg() === opt.deg"
+                (click)="setRotation(opt.deg)"
+                [title]="'Rotacionar imagem para ' + opt.deg + ' graus'"
+              >
+                {{ opt.label }}
+              </button>
+            }
+            <button
+              type="button"
+              class="tool-pill tool-rotate-step"
+              (click)="rotateClockwise90()"
+              title="Girar +90° no sentido horário"
+            >
+              <span class="material-symbols-outlined">rotate_90_degrees_cw</span>
+              <span>Girar 90°</span>
+            </button>
+          </div>
+
+          <div class="toolbar-group" role="group" aria-label="Controle de zoom">
+            <span class="toolbar-label">Zoom</span>
+            @for (z of zoomOptions; track z.value) {
+              <button
+                type="button"
+                class="tool-pill"
+                [class.active]="zoomLevel() === z.value"
+                [disabled]="isCalibrating()"
+                (click)="setZoom(z.value)"
+              >
+                {{ z.label }}
+              </button>
+            }
+            <button
+              type="button"
+              class="tool-pill tool-expand"
+              [disabled]="!isConnected()"
+              (click)="openFullscreen()"
+              title="Expandir preview em tela cheia (90% da janela)"
+            >
+              <span class="material-symbols-outlined">open_in_full</span>
+              <span>Tela Cheia</span>
+            </button>
+          </div>
+        </div>
+
+        <div
+          class="preview-stage"
+          [class.is-calibrating]="isCalibrating()"
+          [class.is-zoomed]="!isCalibrating() && zoomLevel() > 1"
+          [class.is-panning]="isPanning()"
+          (pointerdown)="onStagePointerDown($event)"
+          (pointermove)="onStagePointerMove($event)"
+          (pointerup)="onStagePointerUp($event)"
+          (pointercancel)="onStagePointerUp($event)"
+        >
+          @if (isConnected()) {
+            <img
+              [src]="streamUrl()"
+              [alt]="'Preview ao vivo — ' + activeProfileName()"
+              [style.transform]="previewTransform()"
+              (click)="onCalibrationImageClick($event)"
+              draggable="false"
+            />
+            @if (isCalibrating() && calibPoints().length > 0) {
+              <svg class="calib-overlay-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
+                @if (calibPoints().length >= 2) {
+                  <polygon
+                    [attr.points]="calibPolygonPoints()"
+                    fill="rgba(16, 185, 129, 0.16)"
+                    stroke="#10b981"
+                    stroke-width="0.45"
+                  />
+                }
+              </svg>
+              @for (pt of calibPoints(); track $index) {
+                <div
+                  class="calib-marker"
+                  [style.left.%]="pt.pctX"
+                  [style.top.%]="pt.pctY"
+                >
+                  {{ $index + 1 }}
+                </div>
+              }
+            }
+            @if (!isCalibrating() && zoomLevel() > 1) {
+              <div class="zoom-pan-hint">
+                <span>Zoom {{ zoomLevel() }}x · Arraste para mover</span>
+                <button type="button" (click)="resetZoomAndPan(); $event.stopPropagation()">Resetar</button>
+              </div>
+            }
+          } @else {
+            <div class="preview-placeholder">
+              <span class="material-symbols-outlined placeholder-icon">center_focus_strong</span>
+              <p>Clique em <strong>Conectar Câmera</strong> para visualizar <strong>{{ activeProfileName() }}</strong>.</p>
+              <small>
+                Dica: Elgato Facecam normalmente abre no índice <code>1</code>. Você também pode clicar direto em <strong>Capturar &amp; Ler Tela</strong> abaixo.
+              </small>
+            </div>
+          }
+        </div>
+
+        <div class="preview-footer">
+          <span>
+            Região medida:
+            <strong>
+              {{ status()?.sharpness_region === 'homography_roi' ? 'ROI Calibrada (Homografia)' : 'Recorte Central (55%)' }}
+            </strong>
+            · Rotação: <strong>{{ rotationDeg() }}°</strong>
+          </span>
+          @if (status()?.optics?.opened) {
+            <span>
+              Resolução: <strong>{{ displayResolutionLabel() }}</strong>
+              ({{ status()?.backend?.toUpperCase() }})
+            </span>
+          }
+        </div>
+      </section>
+
+      <!-- Fast Single-Shot Visual Observation & Audit Card -->
+      <section class="card observe-card">
+        <div class="card-top">
+          <div class="card-title">
+            <span class="material-symbols-outlined">photo_camera</span>
+            <h2>Capturar Screenshot &amp; Ler Tela (Modo Observacional / Zero Toque)</h2>
+          </div>
+          <span class="observe-profile-tag">{{ activeProfileName() }} ({{ activeProfileId() }})</span>
+        </div>
+
+        <div class="observe-composer">
+          <textarea
+            class="observe-prompt-input"
+            rows="2"
+            [ngModel]="observePrompt()"
+            (ngModelChange)="observePrompt.set($event)"
+            placeholder="Opcional: personalize a pergunta para o VLM (vazio = contexto da tela, textos/valores legíveis, bateria, hora e qualidade óptica)..."
+          ></textarea>
+          <button
+            type="button"
+            class="btn-observe"
+            [disabled]="isObserving()"
+            (click)="captureAndDescribe()"
+          >
+            <span class="material-symbols-outlined">{{ isObserving() ? 'hourglass_top' : 'document_scanner' }}</span>
+            <span>{{ isObserving() ? 'Capturando & Lendo...' : 'Capturar & Ler Tela' }}</span>
+          </button>
+        </div>
+
+        @if (latestObservation(); as obs) {
+          <div class="observe-result-grid">
+            <div class="observe-screenshot-col">
+              <div class="observe-screenshot-frame">
+                @if (obs.image_rect_url) {
+                  <img [src]="obs.image_rect_url" [alt]="'Screenshot retificado ' + obs.run_id" />
+                }
+              </div>
+              <div class="observe-screenshot-caption">
+                <code>{{ obs.run_id }}</code> · {{ obs.roi_width }}×{{ obs.roi_height }}px PNG
+              </div>
+            </div>
+
+            <div class="observe-details-col">
+              <div class="observe-metrics-row">
+                <span class="metric-chip chip-latency">
+                  <strong>VLM:</strong> {{ obs.vlm_latency_ms | number:'1.0-0' }} ms
+                  (Total {{ obs.total_latency_ms | number:'1.0-0' }} ms)
+                </span>
+                <span class="metric-chip">
+                  <strong>Payload:</strong> {{ obs.image_payload_kb | number:'1.1-1' }} KB
+                </span>
+                <span class="metric-chip">
+                  <strong>σ² Lap:</strong> {{ obs.laplacian_var | number:'1.1-1' }}
+                </span>
+                <span class="metric-chip chip-model">
+                  {{ obs.provider }}/{{ obs.model_name }}
+                </span>
+              </div>
+
+              <div class="observe-response-box">{{ obs.vlm_response_text }}</div>
+
+              <!-- Human Audit Bar (Persisted to JSON + CSV) -->
+              <div class="audit-bar">
+                <div class="audit-header">
+                  <span>Auditoria Humana (TCC):</span>
+                  <span class="audit-status-badge" [class]="'audit-' + obs.human_audit.toLowerCase()">
+                    {{ auditLabel(obs.human_audit) }}
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  class="audit-note-input"
+                  [ngModel]="auditNote()"
+                  (ngModelChange)="auditNote.set($event)"
+                  placeholder="Observação manual curta (opcional, ex.: hora e bateria exatas, leve reflexo no topo)..."
+                />
+                <div class="audit-buttons">
+                  <button
+                    type="button"
+                    class="btn-audit btn-audit-ok"
+                    [class.selected]="obs.human_audit === 'ACCURATE'"
+                    [disabled]="isAuditing()"
+                    (click)="submitAudit('ACCURATE')"
+                  >
+                    <span class="material-symbols-outlined">check_circle</span>
+                    <span>Correto</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-audit btn-audit-partial"
+                    [class.selected]="obs.human_audit === 'PARTIAL'"
+                    [disabled]="isAuditing()"
+                    (click)="submitAudit('PARTIAL')"
+                  >
+                    <span class="material-symbols-outlined">rule</span>
+                    <span>Parcial</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-audit btn-audit-error"
+                    [class.selected]="obs.human_audit === 'HALLUCINATION_OR_ERROR'"
+                    [disabled]="isAuditing()"
+                    (click)="submitAudit('HALLUCINATION_OR_ERROR')"
+                  >
+                    <span class="material-symbols-outlined">cancel</span>
+                    <span>Erro</span>
+                  </button>
+                </div>
+                @if (auditFeedback()) {
+                  <div class="audit-feedback">{{ auditFeedback() }}</div>
+                }
+              </div>
+            </div>
+          </div>
+        }
+
+        @if (observationHistory().length > 1) {
+          <div class="observe-history-strip">
+            <span class="history-label">Coletas recentes ({{ activeProfileId() }}):</span>
+            <div class="history-pills">
+              @for (item of observationHistory(); track item.run_id) {
+                <button
+                  type="button"
+                  class="history-pill"
+                  [class.active]="latestObservation()?.run_id === item.run_id"
+                  (click)="selectHistoryObservation(item)"
+                >
+                  <span>{{ item.timestamp.slice(11, 19) }}</span>
+                  <span class="pill-sep">·</span>
+                  <span>{{ item.vlm_latency_ms | number:'1.0-0' }}ms</span>
+                  <span class="pill-sep">·</span>
+                  <span [class]="'audit-dot-' + item.human_audit.toLowerCase()">{{ auditLabel(item.human_audit) }}</span>
+                </button>
+              }
+            </div>
+          </div>
+        }
+      </section>
+    </div>
+
+    <!-- Right Column: Sharpness Meter + Optical Focus Controls -->
+    <aside class="controls-column">
+      <!-- Real-Time Sharpness Meter Card -->
+      <section class="card sharpness-card">
+        <div class="card-top">
+          <div class="card-title">
+            <span class="material-symbols-outlined">auto_awesome</span>
+            <h2>Medidor de Nitidez (σ² Laplaciano)</h2>
+          </div>
+          <span class="quality-badge" [class]="'quality-' + (status()?.sharpness?.quality || 'unknown')">
+            {{ qualityLabel() }}
+          </span>
+        </div>
+
+        <div class="sharpness-readout">
+          <div class="metric-main">
+            <span class="metric-label">Nitidez Atual</span>
+            <span class="metric-value">
+              {{ (status()?.sharpness?.laplacian_variance ?? 0) | number:'1.1-1' }}
+            </span>
+          </div>
+
+          <div class="metric-secondary">
+            <div>
+              <span class="metric-label">Pico da Sessão</span>
+              <strong class="metric-peak">
+                {{ (status()?.sharpness?.peak_sharpness ?? 0) | number:'1.1-1' }}
+              </strong>
+            </div>
+            <div>
+              <span class="metric-label">Baseline Salva</span>
+              <strong>
+                @if (status()?.sharpness?.laplacian_baseline !== null && status()?.sharpness?.laplacian_baseline !== undefined) {
+                  {{ status()?.sharpness?.laplacian_baseline | number:'1.1-1' }}
+                } @else {
+                  —
+                }
+              </strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="meter-bar-track" aria-label="Progresso de nitidez em relação ao pico">
+          <div
+            class="meter-bar-fill"
+            [class]="'fill-' + (status()?.sharpness?.quality || 'unknown')"
+            [style.width.%]="sharpnessPercent()"
+          ></div>
+        </div>
+
+        <div class="meter-footer">
+          <span class="meter-hint">
+            {{ sharpnessPercent() }}% do pico atingido — busque o valor máximo ao focar.
+          </span>
+          <button type="button" class="btn-outline-sm" (click)="resetPeak()">
+            <span class="material-symbols-outlined">restart_alt</span>
+            <span>Zerar Pico</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Optical Focus & Exposure Controls Card -->
+      <section class="card optics-card">
+        <div class="card-top">
+          <div class="card-title">
+            <span class="material-symbols-outlined">tune</span>
+            <h2>Ajuste Óptico / Foco</h2>
+          </div>
+          @if (status()?.optics?.opened) {
+            <span
+              class="hw-badge"
+              [class.hw-supported]="status()?.optics?.focus_supported"
+              [class.hw-manual-only]="!status()?.optics?.focus_supported"
+            >
+              {{ status()?.optics?.focus_supported ? 'Foco Software OK' : 'Sem Foco Software (Anel Físico)' }}
+            </span>
+          }
+        </div>
+
+        @if (status()?.optics?.status_message) {
+          <div
+            class="hw-notice"
+            [class.notice-warn]="status()?.optics?.opened && !status()?.optics?.focus_supported"
+          >
+            <span class="material-symbols-outlined">
+              {{ status()?.optics?.focus_supported ? 'info' : 'pan_tool_alt' }}
+            </span>
+            <span>{{ status()?.optics?.status_message }}</span>
+          </div>
+        }
+
+        <!-- Autofocus Toggle -->
+        <div class="control-row">
+          <div class="control-label">
+            <strong>Autofoco (CAP_PROP_AUTOFOCUS)</strong>
+            <small>Desative (OFF) para travar o foco curto na tela</small>
+          </div>
+          <div class="segmented-bool">
+            <button
+              type="button"
+              [class.active]="!autofocusEnabled()"
+              (click)="toggleAutofocus(false)"
+            >
+              OFF (Manual)
+            </button>
+            <button
+              type="button"
+              [class.active]="autofocusEnabled()"
+              (click)="toggleAutofocus(true)"
+            >
+              ON (Auto)
+            </button>
+          </div>
+        </div>
+
+        <!-- Manual Focus Slider + Fine Nudges -->
+        <div class="control-block" [class.dimmed]="autofocusEnabled()">
+          <div class="slider-header">
+            <label for="focus-slider">Foco Manual (CAP_PROP_FOCUS)</label>
+            <span class="slider-value">{{ focusValue() }}</span>
+          </div>
+          <input
+            id="focus-slider"
+            type="range"
+            [min]="status()?.optics?.focus_min ?? 0"
+            [max]="status()?.optics?.focus_max ?? 255"
+            step="1"
+            [ngModel]="focusValue()"
+            (ngModelChange)="onFocusSliderChange($event)"
+          />
+          <div class="nudge-row">
+            <button type="button" class="nudge-btn" (click)="nudgeFocus(-5)">-5</button>
+            <button type="button" class="nudge-btn" (click)="nudgeFocus(-1)">-1</button>
+            <button type="button" class="nudge-btn" (click)="nudgeFocus(1)">+1</button>
+            <button type="button" class="nudge-btn" (click)="nudgeFocus(5)">+5</button>
+          </div>
+        </div>
+
+        <!-- Exposure Slider -->
+        <div class="control-block">
+          <div class="slider-header">
+            <label for="exposure-slider">
+              Exposição (CAP_PROP_EXPOSURE)
+              @if (status()?.optics?.opened && status()?.optics?.exposure_supported) {
+                <span class="mini-tag">Suportado</span>
+              }
+            </label>
+            <span class="slider-value">{{ exposureValue() }}</span>
+          </div>
+          <input
+            id="exposure-slider"
+            type="range"
+            min="-13"
+            max="0"
+            step="0.5"
+            [ngModel]="exposureValue()"
+            (ngModelChange)="onExposureSliderChange($event)"
+          />
+        </div>
+
+        <!-- Brightness Slider -->
+        <div class="control-block">
+          <div class="slider-header">
+            <label for="brightness-slider">
+              Brilho (CAP_PROP_BRIGHTNESS)
+              @if (status()?.optics?.opened && status()?.optics?.brightness_supported) {
+                <span class="mini-tag">Suportado</span>
+              }
+            </label>
+            <span class="slider-value">{{ brightnessValue() }}</span>
+          </div>
+          <input
+            id="brightness-slider"
+            type="range"
+            min="0"
+            max="255"
+            step="1"
+            [ngModel]="brightnessValue()"
+            (ngModelChange)="onBrightnessSliderChange($event)"
+          />
+        </div>
+
+        <div class="action-footer">
+          <button
+            type="button"
+            class="btn-save"
+            [disabled]="isSaving()"
+            (click)="applyOptics(true)"
+          >
+            <span class="material-symbols-outlined">save</span>
+            <span>{{ isSaving() ? 'Salvando...' : 'Aplicar / Salvar no Perfil' }}</span>
+          </button>
+        </div>
+
+        <div class="calibration-meta">
+          <span class="material-symbols-outlined">description</span>
+          <span>
+            Perfil <code>{{ activeProfileId() }}</code> salvo em
+            <code>config/bench_profiles/{{ activeProfileId() }}.json</code>
+            (<code>bench_calibration.json</code> legado preservado).
+          </span>
+        </div>
+      </section>
+    </aside>
+  </div>
+
+  <!-- Fullscreen Expanded Preview Modal (~90% viewport, Esc to close) -->
+  @if (isFullscreenOpen()) {
+    <div class="fullscreen-backdrop" (click)="closeFullscreen()">
+      <div class="fullscreen-modal" (click)="$event.stopPropagation()">
+        <div class="fullscreen-header">
+          <div class="fullscreen-title">
+            <span class="material-symbols-outlined">{{ activeDeviceIcon() }}</span>
+            <span>Preview Expandido — {{ activeProfileName() }} (Câmera {{ cameraSource() }} · {{ rotationDeg() }}°)</span>
+          </div>
+
+          <div class="fullscreen-header-controls">
+            <div class="view-toggle dark-toggle">
+              <button type="button" class="toggle-pill" [class.active]="viewMode() === 'roi'" (click)="setViewMode('roi')">ROI Retificada</button>
+              <button type="button" class="toggle-pill" [class.active]="viewMode() === 'full'" (click)="setViewMode('full')">Câmera Completa</button>
+            </div>
+            <button type="button" class="btn-close-modal" (click)="closeFullscreen()" title="Fechar (Esc)">
+              <span class="material-symbols-outlined">close</span>
+              <span>Fechar (Esc)</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="fullscreen-body">
+          <div
+            class="fullscreen-stage"
+            [class.is-zoomed]="zoomLevel() > 1"
+            [class.is-panning]="isPanning()"
+            (pointerdown)="onStagePointerDown($event)"
+            (pointermove)="onStagePointerMove($event)"
+            (pointerup)="onStagePointerUp($event)"
+            (pointercancel)="onStagePointerUp($event)"
+          >
+            @if (isConnected()) {
+              <img
+                [src]="streamUrl()"
+                [alt]="'Preview expandido — ' + activeProfileName()"
+                [style.transform]="previewTransform()"
+                draggable="false"
+              />
+            }
+          </div>
+
+          <div class="fullscreen-hud">
+            <div class="hud-sharpness">
+              <div class="hud-metric-row">
+                <span class="hud-label">Nitidez (σ² Lap)</span>
+                <span class="quality-badge" [class]="'quality-' + (status()?.sharpness?.quality || 'unknown')">
+                  {{ qualityLabel() }}
+                </span>
+              </div>
+              <div class="hud-big-val">
+                {{ (status()?.sharpness?.laplacian_variance ?? 0) | number:'1.1-1' }}
+              </div>
+              <div class="hud-sub-row">
+                <span>Pico: <strong>{{ (status()?.sharpness?.peak_sharpness ?? 0) | number:'1.1-1' }}</strong></span>
+                <button type="button" class="hud-mini-btn" (click)="resetPeak()">Zerar Pico</button>
+              </div>
+            </div>
+
+            <div class="hud-section">
+              <span class="hud-label">Orientação (Em Pé)</span>
+              <div class="hud-btn-grid">
+                @for (opt of rotationOptions; track opt.deg) {
+                  <button
+                    type="button"
+                    class="hud-pill"
+                    [class.active]="rotationDeg() === opt.deg"
+                    (click)="setRotation(opt.deg)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                }
+              </div>
+              <button type="button" class="hud-wide-btn" (click)="rotateClockwise90()">
+                <span class="material-symbols-outlined">rotate_90_degrees_cw</span>
+                <span>Girar 90°</span>
+              </button>
+            </div>
+
+            <div class="hud-section">
+              <span class="hud-label">Zoom</span>
+              <div class="hud-btn-grid">
+                @for (z of zoomOptions; track z.value) {
+                  <button
+                    type="button"
+                    class="hud-pill"
+                    [class.active]="zoomLevel() === z.value"
+                    (click)="setZoom(z.value)"
+                  >
+                    {{ z.label }}
+                  </button>
+                }
+              </div>
+            </div>
+
+            <div class="hud-section">
+              <div class="hud-metric-row">
+                <span class="hud-label">Exposição</span>
+                <strong class="hud-val-accent">{{ exposureValue() }}</strong>
+              </div>
+              <input
+                type="range"
+                min="-13"
+                max="0"
+                step="0.5"
+                [ngModel]="exposureValue()"
+                (ngModelChange)="onExposureSliderChange($event)"
+              />
+            </div>
+
+            <div class="hud-section">
+              <div class="hud-metric-row">
+                <span class="hud-label">Foco Manual</span>
+                <strong class="hud-val-accent">{{ focusValue() }}</strong>
+              </div>
+              <input
+                type="range"
+                [min]="status()?.optics?.focus_min ?? 0"
+                [max]="status()?.optics?.focus_max ?? 255"
+                step="1"
+                [ngModel]="focusValue()"
+                (ngModelChange)="onFocusSliderChange($event)"
+              />
+            </div>
+
+            <button
+              type="button"
+              class="btn-save"
+              [disabled]="isSaving()"
+              (click)="applyOptics(true)"
+            >
+              <span class="material-symbols-outlined">save</span>
+              <span>{{ isSaving() ? 'Salvando...' : 'Aplicar / Salvar no Perfil' }}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  }
+</div>

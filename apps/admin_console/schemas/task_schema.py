@@ -29,6 +29,11 @@ class RunRequest(BaseModel):
     locked_app_package: str | None = None
     app_path: str | None = None
     device_serial: str | None = None
+    execution_mode: str | None = None
+    camera_index: str | int | None = None
+    calibration_path: str | None = None
+    dut_profile: str | None = None
+    observe_only: bool = False
     ingress: str | None = "frontend"
     session_id: str | None = None
     conversation_id: str | None = None

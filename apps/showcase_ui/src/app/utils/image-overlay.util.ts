@@ -160,6 +160,91 @@ export function isPureDirectionString(str: any): boolean {
 }
 
 /**
+ * Rendered rectangle of an image styled with `object-fit: contain` inside its element box.
+ */
+export interface ContainedImageRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+/**
+ * Computes the true rendered image rectangle inside an `HTMLImageElement` using
+ * `getBoundingClientRect()` adjusted for `object-fit: contain` letterboxing/pillarboxing.
+ */
+export function getContainedImageRect(img: HTMLImageElement): ContainedImageRect {
+  const rect = img.getBoundingClientRect();
+  const boxW = rect.width || img.clientWidth || 0;
+  const boxH = rect.height || img.clientHeight || 0;
+  const natW = img.naturalWidth || 0;
+  const natH = img.naturalHeight || 0;
+
+  if (boxW <= 0 || boxH <= 0 || natW <= 0 || natH <= 0) {
+    return {
+      left: rect.left,
+      top: rect.top,
+      width: boxW,
+      height: boxH,
+      offsetX: 0,
+      offsetY: 0
+    };
+  }
+
+  const boxRatio = boxW / boxH;
+  const imgRatio = natW / natH;
+  let renderedW = boxW;
+  let renderedH = boxH;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  if (imgRatio > boxRatio) {
+    renderedW = boxW;
+    renderedH = boxW / imgRatio;
+    offsetY = (boxH - renderedH) / 2;
+  } else {
+    renderedH = boxH;
+    renderedW = boxH * imgRatio;
+    offsetX = (boxW - renderedW) / 2;
+  }
+
+  return {
+    left: rect.left + offsetX,
+    top: rect.top + offsetY,
+    width: renderedW,
+    height: renderedH,
+    offsetX,
+    offsetY
+  };
+}
+
+/**
+ * Maps a viewport pointer position `(clientX, clientY)` into normalized `[0.0, 1.0]`
+ * coordinates relative to the true rendered image area inside an `object-fit: contain` element.
+ */
+export function clientPointToImageNorm(
+  img: HTMLImageElement,
+  clientX: number,
+  clientY: number
+): { x: number; y: number } | null {
+  const contained = getContainedImageRect(img);
+  if (contained.width <= 0 || contained.height <= 0) {
+    return null;
+  }
+  const relX = (clientX - contained.left) / contained.width;
+  const relY = (clientY - contained.top) / contained.height;
+  if (relX < 0 || relX > 1 || relY < 0 || relY > 1) {
+    return null;
+  }
+  return {
+    x: Math.max(0, Math.min(1, relX)),
+    y: Math.max(0, Math.min(1, relY))
+  };
+}
+
+/**
  * Draw action coordinates (points, click sequence, swipe lines) onto the image overlay element
  */
 export function drawActionCoordinatesOnOverlay(
@@ -169,6 +254,18 @@ export function drawActionCoordinatesOnOverlay(
 ): void {
   if (!img || !overlay || !actionObj) return;
   overlay.innerHTML = '';
+
+  const contained = getContainedImageRect(img);
+  if (
+    contained.width > 0 &&
+    contained.height > 0 &&
+    (contained.offsetX > 0.5 || contained.offsetY > 0.5)
+  ) {
+    overlay.style.left = `${contained.offsetX}px`;
+    overlay.style.top = `${contained.offsetY}px`;
+    overlay.style.width = `${contained.width}px`;
+    overlay.style.height = `${contained.height}px`;
+  }
 
   const actions = Array.isArray(actionObj) ? actionObj : [actionObj];
   const naturalWidth = img.naturalWidth || 1080;

@@ -74,8 +74,20 @@ try:
     from admin_console.database.repositories.session_repository import session_repo
     from admin_console.database.repositories.step_repository import step_repo
     from admin_console.database.repositories.trace_repository import trace_repo
-    from admin_console.routers import media, replay, sessions, steps, stream, system, tasks
+    from admin_console.routers import (
+        bench_camera,
+        bench_observe,
+        bench_runs,
+        media,
+        replay,
+        sessions,
+        steps,
+        stream,
+        system,
+        tasks,
+    )
     from admin_console.routers.replay import replay_manager
+    from admin_console.services.bench_camera_service import bench_camera_service
     from admin_console.services.ipc_service import ipc_service
     from admin_console.services.media_service import media_service
     from admin_console.services.model_service import model_service
@@ -84,8 +96,20 @@ except ImportError:
     from apps.admin_console.core.security import SameOriginBoundaryMiddleware
     from apps.admin_console.core.state import state
     from apps.admin_console.database.repositories.session_repository import session_repo
-    from apps.admin_console.routers import media, replay, sessions, steps, stream, system, tasks
+    from apps.admin_console.routers import (
+        bench_camera,
+        bench_observe,
+        bench_runs,
+        media,
+        replay,
+        sessions,
+        steps,
+        stream,
+        system,
+        tasks,
+    )
     from apps.admin_console.routers.replay import replay_manager
+    from apps.admin_console.services.bench_camera_service import bench_camera_service
     from apps.admin_console.services.ipc_service import ipc_service
     from apps.admin_console.services.model_service import model_service
     from apps.admin_console.services.task_queue_service import task_queue_service
@@ -208,6 +232,7 @@ async def on_shutdown():
     for session_id in owned_session_ids:
         session_repo.update_session_status(session_id, "cancelled")
 
+    await asyncio.to_thread(bench_camera_service.disconnect)
     await ipc_service.stop_server()
     state.ipc_subscribers.clear()
     await asyncio.to_thread(shutdown_awake_service)
@@ -219,6 +244,9 @@ async def on_shutdown():
 
 # Mount modular routers
 app.include_router(stream.router)
+app.include_router(bench_camera.router)
+app.include_router(bench_observe.router)
+app.include_router(bench_runs.router)
 app.include_router(media.router)
 app.include_router(sessions.router)
 app.include_router(steps.router)

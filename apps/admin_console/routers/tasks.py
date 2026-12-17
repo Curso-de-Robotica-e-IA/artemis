@@ -25,6 +25,12 @@ try:
     from admin_console.core.state import state
     from admin_console.database.repositories.session_repository import session_repo
     from admin_console.schemas.task_schema import RunRequest
+    from admin_console.services.bench_camera_service import bench_camera_service
+    from admin_console.services.bench_readiness_service import (
+        DEFAULT_BENCH_CAMERA_INDEX,
+        has_valid_bench_calibration,
+        normalize_execution_mode,
+    )
     from admin_console.services.ipc_service import ipc_service
     from admin_console.services.model_service import model_service
     from admin_console.services.task_preset_catalog import task_recommendation_engine
@@ -33,6 +39,12 @@ except ImportError:
     from apps.admin_console.core.state import state
     from apps.admin_console.database.repositories.session_repository import session_repo
     from apps.admin_console.schemas.task_schema import RunRequest
+    from apps.admin_console.services.bench_camera_service import bench_camera_service
+    from apps.admin_console.services.bench_readiness_service import (
+        DEFAULT_BENCH_CAMERA_INDEX,
+        has_valid_bench_calibration,
+        normalize_execution_mode,
+    )
     from apps.admin_console.services.ipc_service import ipc_service
     from apps.admin_console.services.model_service import model_service
     from apps.admin_console.services.task_preset_catalog import task_recommendation_engine
@@ -67,6 +79,7 @@ async def get_task_catalog():
 
 
 @router.post("/api/run")
+@router.post("/api/tasks")
 async def run_task(request: RunRequest):
     incoming_goals = []
     if request.goals:
@@ -79,6 +92,42 @@ async def run_task(request: RunRequest):
             status_code=400,
             detail="Either 'goal' or 'goals' list must be provided.",
         )
+
+    raw_mode = str(request.execution_mode or "").strip().lower()
+    if raw_mode == "observe_only" or request.observe_only:
+        from artemis.vision_bench.observer import run_bench_observation
+
+        def _observe_sync() -> dict[str, Any]:
+            raw_rotated, roi_bgr, eff_cal, active_pid = (
+                bench_camera_service.capture_observation_frames(profile_id=request.dut_profile)
+            )
+            record = run_bench_observation(
+                prompt=incoming_goals[0],
+                profile_id=active_pid,
+                calibration=eff_cal,
+                frames_provider=lambda: (raw_rotated, roi_bgr),
+            )
+            data = record.model_dump(mode="json")
+            data["image_rect_url"] = f"/api/bench/observe/{record.run_id}/image?kind=rect"
+            data["image_raw_url"] = f"/api/bench/observe/{record.run_id}/image?kind=raw"
+            return data
+
+        try:
+            obs_data = await asyncio.to_thread(_observe_sync)
+        except (FileNotFoundError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {
+            "status": "completed",
+            "execution_mode": "observe_only",
+            "observation": obs_data,
+            "tasks": [],
+            "enqueued_count": 0,
+            "total_queued": len(state.queue_tasks),
+        }
+
+    execution_mode = normalize_execution_mode(mode=request.execution_mode)
 
     # Idempotent SDK retries must never re-run device readiness checks. A task
     # can hold the device while its admission response is lost in transit; in
@@ -105,13 +154,58 @@ async def run_task(request: RunRequest):
             task_payload.setdefault("goal", incoming_goals[0])
             task_payload.setdefault("profile", request.profile or "flash")
             task_payload.setdefault("device_serial", request.device_serial)
+            task_payload.setdefault("execution_mode", execution_mode)
             task_payload.setdefault("status", "running" if is_active else "queued")
             return {
                 "status": task_payload["status"],
+                "execution_mode": task_payload["execution_mode"],
                 "tasks": [task_payload],
                 "enqueued_count": 0,
                 "total_queued": len(state.queue_tasks),
             }
+
+    if execution_mode == "smartwatch_bench":
+        cal_ok, cal, cal_error, resolved_cal_path = has_valid_bench_calibration(
+            request.calibration_path,
+            profile_id=request.dut_profile,
+        )
+        if not cal_ok or cal is None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    cal_error
+                    or "Bench calibration is missing or invalid."
+                ),
+            )
+        camera_source = (
+            str(request.camera_index).strip()
+            if request.camera_index is not None and str(request.camera_index).strip()
+            else (
+                str(cal.camera_source).strip()
+                if str(cal.camera_source).strip()
+                else DEFAULT_BENCH_CAMERA_INDEX
+            )
+        )
+        await asyncio.to_thread(bench_camera_service.disconnect)
+        return await task_queue_service.enqueue_tasks(
+            incoming_goals,
+            profile=request.profile or "flash",
+            expected_output=request.expected_output,
+            enable_outputter=request.enable_outputter,
+            verification_level=request.verification_level,
+            explorer_mode=request.explorer_mode,
+            locked_app_package=request.locked_app_package,
+            app_path=request.app_path,
+            device_serial="smartwatch-bench",
+            ingress=request.ingress or "frontend",
+            session_id=request.session_id,
+            conversation_id=request.conversation_id,
+            execution_mode="smartwatch_bench",
+            bench_camera_source=camera_source,
+            bench_calibration_path=str(resolved_cal_path),
+            bench_laplacian_baseline=cal.laplacian_baseline,
+            bench_profile_id=request.dut_profile or cal.profile_id,
+        )
 
     # Reject an explicit unknown/offline target before running the more
     # expensive readiness probe. Besides producing a stable SDK response,
@@ -183,17 +277,35 @@ async def run_task(request: RunRequest):
 
 @router.get("/api/run/defaults")
 async def get_run_defaults():
-    """Effective Pro-profile tuning defaults from the agent config.
-
-    The launcher's sliders start here so they reflect ``artemis.jsonc`` (and the
-    ``ARTEMIS_EXPLORER_VERSION`` override) instead of a hard-coded guess.
-    """
+    """Effective Pro-profile tuning defaults and bench calibration availability."""
     from artemis.config import load_agent_config, verification_level_for_checker
 
     agent_cfg = load_agent_config()
+    cal_ok, cal, _, resolved_cal_path = has_valid_bench_calibration()
+    profiles_info = await asyncio.to_thread(bench_camera_service.list_profiles)
+    active_pid = (
+        cal.profile_id
+        if cal is not None and cal.profile_id
+        else str(profiles_info.get("active_profile") or "smartwatch")
+    )
+    active_name = (
+        cal.display_name
+        if cal is not None and cal.display_name
+        else active_pid
+    )
     return {
         "verification_level": verification_level_for_checker(agent_cfg.checker),
         "explorer_mode": agent_cfg.explorer.resolve(profile="pro"),
+        "bench_calibrated": cal_ok,
+        "default_execution_mode": "smartwatch_bench" if cal_ok else "android",
+        "bench_camera_source": (
+            str(cal.camera_source) if cal is not None else DEFAULT_BENCH_CAMERA_INDEX
+        ),
+        "bench_calibration_path": str(resolved_cal_path),
+        "bench_active_profile": active_pid,
+        "bench_active_profile_name": active_name,
+        "bench_device_type": cal.device_type if cal is not None else "smartwatch",
+        "bench_profiles": profiles_info.get("profiles", []),
     }
 
 
@@ -334,8 +446,25 @@ async def get_status():
             seen_ids.add(sid)
             queue_data.append(g_item)
 
+    def _load_bench_hitl(sid: Any) -> dict[str, Any] | None:
+        if not sid:
+            return None
+        try:
+            from artemis.vision_bench.web_hitl import BenchRunStore
+
+            return BenchRunStore(str(sid)).read_state()
+        except (OSError, ValueError):
+            return None
+
     if is_running:
         is_paused = state.is_paused
+        bench_hitl = _load_bench_hitl(running_sid)
+        active_execution_mode = (
+            "smartwatch_bench"
+            if bench_hitl is not None
+            or (running_task and running_task.get("execution_mode") == "smartwatch_bench")
+            else "android"
+        )
         return {
             "status": "paused" if is_paused else "running",
             "paused_error": state.paused_error if is_paused else None,
@@ -348,6 +477,8 @@ async def get_status():
                 else None
             ),
             "session_id": running_sid,
+            "execution_mode": active_execution_mode,
+            "bench_hitl": bench_hitl,
             "background_tasks": bg_tasks,
             "queue": queue_data,
             "model_info": model_info,
@@ -359,12 +490,15 @@ async def get_status():
         is_paused = state.is_paused
         conn_profile = conn_info.get("profile") or active_profile
         conn_model_info = model_service.get_active_model_info(conn_profile)
+        bench_hitl = _load_bench_hitl(latest_session_id)
         return {
             "status": "paused" if is_paused else "running",
             "paused_error": state.paused_error if is_paused else None,
             "goal": conn_info.get("goal"),
             "pid": conn_info.get("pid"),
             "session_id": latest_session_id,
+            "execution_mode": "smartwatch_bench" if bench_hitl is not None else "android",
+            "bench_hitl": bench_hitl,
             "background_tasks": bg_tasks,
             "queue": queue_data,
             "model_info": conn_model_info,
@@ -372,9 +506,12 @@ async def get_status():
             "ipc_port": state.ipc_port,
         }
 
+    latest_bench_hitl = _load_bench_hitl(latest_session_id)
     return {
         "status": "idle",
         "session_id": latest_session_id,
+        "execution_mode": "smartwatch_bench" if latest_bench_hitl is not None else "android",
+        "bench_hitl": latest_bench_hitl,
         "background_tasks": bg_tasks,
         "queue": queue_data,
         "active_tasks": active_tasks,
@@ -452,6 +589,17 @@ async def stream_events(session_id: str = "active", client: str | None = None):
                         "event: startup_progress\n"
                         f"data: {json.dumps(progress_event, default=str)}\n\n"
                     )
+                try:
+                    from artemis.vision_bench.web_hitl import BenchRunStore
+
+                    bench_snapshot = BenchRunStore(str(active_sid)).read_state()
+                    if bench_snapshot is not None:
+                        yield (
+                            "event: bench_hitl_updated\n"
+                            f"data: {json.dumps(bench_snapshot, default=str)}\n\n"
+                        )
+                except (OSError, ValueError):
+                    pass
                 try:
                     from apps.admin_console.database.repositories.step_repository import step_repo
 

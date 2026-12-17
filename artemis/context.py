@@ -182,7 +182,10 @@ class ArtemisContext(DeviceClientAccessors, BaseModel):
     """In-process unified action MCP session (artemis.mcp.action_session)."""
     actuator: Any | None = None
     """Optional actuator backend override (artemis.mcp.actuators). ``None`` selects
-    the default AdbActuator; installing e.g. a robot-arm backend happens here."""
+    the default AdbActuator; installing e.g. a bench/robot backend happens here."""
+    pending_action_hint: dict[str, Any] | None = None
+    """Transient per-action metadata (target_description, rationale, step_number)
+    forwarded to interactive bench transports without changing the MCP wire schema."""
 
     step_memory: Any | None = None
     """Shared :class:`~artemis.memory.step_memory.StepMemoryService` composition
@@ -208,6 +211,22 @@ class ArtemisContext(DeviceClientAccessors, BaseModel):
                 logger.debug(f"Action session close failed; skipped: {exc}", exc_info=True)
             finally:
                 self.action_session = None
+
+        if self.actuator is not None and callable(getattr(self.actuator, "aclose", None)):
+            try:
+                await self.actuator.aclose()
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.debug(f"Actuator close failed; skipped: {exc}", exc_info=True)
+
+        if self._active_driver is not None and getattr(
+            getattr(self, "device", None), "mobile_platform", None
+        ) == DevicePlatform.SMARTWATCH_BENCH:
+            try:
+                await self._active_driver.disconnect()
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.debug(f"Bench camera driver disconnect failed; skipped: {exc}", exc_info=True)
+            finally:
+                self._active_driver = None
 
         # Drain in-flight step-summary jobs before the generic background-task
         # sweep: the shared service owns its own bounded flush semantics. On an

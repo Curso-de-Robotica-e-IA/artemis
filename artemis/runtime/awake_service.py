@@ -38,6 +38,10 @@ DEVICE_DISCOVERY_INTERVAL_SECONDS = 2.0
 
 
 def _awake_enabled() -> bool:
+    from artemis.config.settings import is_bench_vision_mode
+
+    if is_bench_vision_mode():
+        return False
     enabled = os.environ.get("ARTEMIS_KEEP_DEVICE_AWAKE", "true").strip().lower()
     return enabled not in {"0", "false", "no", "off"}
 

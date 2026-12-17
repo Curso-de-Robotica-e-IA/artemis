@@ -132,9 +132,36 @@ class Settings(BaseSettings):
             "ARTEMIS_DEVICE_ID",
         ),
     )
+    ARTEMIS_DRIVER_BACKEND: str = Field(
+        default="adb",
+        description="Device driver backend: 'adb' for Android ADB, 'bench_camera' for static bench camera, or 'mock'.",
+    )
     ARTEMIS_ACTUATOR_BACKEND: str = Field(
         default="adb",
-        description="Device actuation backend: 'adb' for direct ADB, or 'http' for HTTP Touch API.",
+        description=(
+            "Device actuation backend: 'adb', 'http', 'bench_human' (human-in-the-loop bench), "
+            "'bench_sim' (non-blocking overlay simulation), or 'bench_robot' (HTTP physical robot)."
+        ),
+    )
+    ARTEMIS_BENCH_CAMERA_SOURCE: str = Field(
+        default="0",
+        description="Bench camera index (e.g. '0'), RTSP/HTTP URL, or media file path.",
+    )
+    ARTEMIS_BENCH_CALIBRATION_PATH: str = Field(
+        default="config/bench_calibration.json",
+        description="Path to the fixed homography calibration JSON for the 3D smartwatch rig.",
+    )
+    ARTEMIS_BENCH_PREVIEW: bool = Field(
+        default=True,
+        description="Whether to display the live OpenCV bench preview window with action overlays.",
+    )
+    ARTEMIS_BENCH_ROBOT_URL: str = Field(
+        default="http://127.0.0.1:8002",
+        description="Base URL for the future 1-finger physical robot HTTP controller.",
+    )
+    ARTEMIS_BENCH_SETTLE_MS: int = Field(
+        default=250,
+        description="Post-action settling delay in milliseconds before bench camera capture.",
     )
     ARTEMIS_TOUCH_API_URL: str = Field(
         default="http://127.0.0.1:8001",
@@ -446,8 +473,25 @@ if settings.DATA_ENGINE_DB_PATH:
     os.environ[ENV_DATA_ENGINE_DB_PATH] = str(settings.DATA_ENGINE_DB_PATH)
 
 
+def is_bench_vision_mode() -> bool:
+    """Check if smartwatch bench camera vision mode (ADB-free) is active."""
+    driver_backend = str(
+        os.environ.get("ARTEMIS_DRIVER_BACKEND")
+        or getattr(settings, "ARTEMIS_DRIVER_BACKEND", "adb")
+    ).strip().lower()
+    if driver_backend in ("bench_camera", "bench", "smartwatch_bench"):
+        return True
+    actuator_backend = str(
+        os.environ.get("ARTEMIS_ACTUATOR_BACKEND")
+        or getattr(settings, "ARTEMIS_ACTUATOR_BACKEND", "adb")
+    ).strip().lower()
+    return actuator_backend.startswith("bench")
+
+
 def is_vision_only_mode() -> bool:
     """Check if VISION_ONLY_MODE is enabled (process env takes precedence over .env/settings)."""
+    if is_bench_vision_mode():
+        return True
     val = os.environ.get(ENV_VISION_ONLY_MODE)
     if val is not None:
         return val.strip().lower() in ("true", "1", "yes", "on")
@@ -455,8 +499,8 @@ def is_vision_only_mode() -> bool:
 
 
 def is_non_invasive_mode() -> bool:
-    """Check if non-invasive execution mode is active (HTTP Touch API backend or VISION_ONLY_MODE)."""
-    if is_vision_only_mode():
+    """Check if non-invasive execution mode is active (bench vision, HTTP Touch API, or VISION_ONLY_MODE)."""
+    if is_bench_vision_mode() or is_vision_only_mode():
         return True
     backend = str(
         os.environ.get("ARTEMIS_ACTUATOR_BACKEND")

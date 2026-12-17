@@ -32,7 +32,7 @@
     <!-- Task entry section -->
     <section class="hero-section">
       <h1 class="hero-title">
-        What would you like to do on your phone?
+        {{ isBenchMode() ? ('O que você deseja observar ou testar em ' + benchActiveProfileLabel() + '?') : 'What would you like to do on your phone?' }}
       </h1>
     </section>
 
@@ -1996,15 +1996,48 @@
     @if (activeTab() === 'launcher') {
       <section class="task-launcher-view">
 
+        <!-- Target / Execution Mode Selector (Camera Bench Multi-DUT vs Android ADB) -->
+        <div class="execution-mode-bar" role="group" aria-label="Target execution mode">
+          <div class="execution-mode-toggle">
+            <button
+              type="button"
+              class="execution-mode-btn"
+              [class.active]="isBenchMode()"
+              (click)="setExecutionMode('smartwatch_bench')"
+              title="Executa via câmera USB calibrada (Multi-DUT: iOS / iPhone, Smartwatch ou tela genérica), sem ADB ou Xcode"
+            >
+              <span class="material-symbols-outlined mode-icon">photo_camera</span>
+              <span>Bancada Câmera (Multi-DUT · {{ benchActiveProfileLabel() }})</span>
+            </button>
+            <button
+              type="button"
+              class="execution-mode-btn"
+              [class.active]="!isBenchMode()"
+              (click)="setExecutionMode('android')"
+              title="Executa em um dispositivo ou emulador Android conectado via ADB"
+            >
+              <span class="material-symbols-outlined mode-icon">phone_android</span>
+              <span>Android Device (ADB)</span>
+            </button>
+          </div>
+
+          @if (isBenchMode()) {
+            <div class="execution-mode-pill-status" [class.ready]="isReady()" [class.pending]="!isReady()">
+              <span class="status-dot"></span>
+              <span>
+                {{ isReady()
+                  ? (benchActiveProfileLabel() + ' · Câmera ' + (benchCameraProbe()?.metadata?.['camera_index'] || benchCameraSourceLabel()) + ' pronta · Zero ADB')
+                  : (benchCameraProbe()?.summary || benchCalibrationProbe()?.summary || 'Verificando bancada...') }}
+              </span>
+            </div>
+          }
+        </div>
+
         <!-- Prerequisites Drop Alert if any blocker probe is not passing -->
         @if (hasReadinessReport() && !isReady()) {
           <div class="launcher-warning-bar" (click)="setTab('diagnostics')">
-            <span class="material-symbols-outlined warn-icon">{{ adbProbe()?.summary === 'Device Locked' ? 'lock' : 'warning' }}</span>
-            <span>
-              {{ adbProbe()?.summary === 'Device Locked'
-                ? 'Android device is locked. Unlock it and enter the home screen before running a task.'
-                : 'Prerequisites incomplete: runtime, credentials, or Android device is not ready. Click here to open Setup Guide.' }}
-            </span>
+            <span class="material-symbols-outlined warn-icon">{{ !isBenchMode() && adbProbe()?.summary === 'Device Locked' ? 'lock' : 'warning' }}</span>
+            <span>{{ launcherWarningText() }}</span>
             <span class="material-symbols-outlined arrow">arrow_forward</span>
           </div>
         }
@@ -2036,7 +2069,7 @@
               rows="3"
               [(ngModel)]="taskGoal"
               [disabled]="isSubmitting()"
-              placeholder="Describe what you want to achieve on your phone (e.g. Open Gmail and search for latest emails)..."
+              [placeholder]="taskInputPlaceholder()"
               (keydown.control.enter)="runTask()"
               (keydown.meta.enter)="runTask()"
             ></textarea>
@@ -2112,7 +2145,7 @@
                 class="btn-run-composer"
                 [class.btn-run-pro]="selectedProfile() === 'pro'"
                 [disabled]="!taskGoal().trim() || isSubmitting() || !isReady()"
-                [title]="!isReady() ? (adbProbe()?.summary === 'Device Locked' ? 'Unlock the Android device before running' : 'Complete System Setup before running') : 'Run task'"
+                [title]="!isReady() ? launcherWarningText() : 'Run task'"
                 (click)="runTask()"
               >
                 @if (isSubmitting()) {

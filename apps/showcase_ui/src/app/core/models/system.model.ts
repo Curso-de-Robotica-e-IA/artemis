@@ -14,6 +14,51 @@
  * limitations under the License.
  */
 
+export type ExecutionMode = 'smartwatch_bench' | 'android';
+
+export interface BenchPendingAction {
+  action_id: string;
+  step_number: number;
+  intent_type: string;
+  instruction_pt: string;
+  target_description?: string | null;
+  rationale?: string | null;
+  payload?: Record<string, any>;
+  requested_at?: number;
+  system_latency_s?: number;
+  pre_laplacian_variance?: number;
+}
+
+export interface BenchMetricsSummary {
+  steps_completed: number;
+  observations_count?: number;
+  avg_system_latency_s?: number | null;
+  avg_human_latency_s?: number | null;
+  avg_laplacian_variance?: number | null;
+  oracle_verdict: string;
+}
+
+export interface BenchHitlState {
+  session_id: string;
+  execution_mode: 'smartwatch_bench';
+  goal: string;
+  status: string;
+  phase: string;
+  step_number: number;
+  pending_action: BenchPendingAction | null;
+  current_instruction: string;
+  camera_source: string;
+  calibration_path?: string;
+  laplacian_variance: number;
+  laplacian_baseline?: number | null;
+  sharpness_quality: string;
+  frame_seq: number;
+  has_frame: boolean;
+  has_overlay: boolean;
+  updated_at: number;
+  metrics_summary?: BenchMetricsSummary;
+}
+
 export type ProbeStatus = 'pass' | 'warn' | 'fail' | 'skipped';
 
 export type ProbeCategory = 'device' | 'auth' | 'toolchain' | 'runtime';

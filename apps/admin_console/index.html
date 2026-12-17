@@ -239,7 +239,14 @@
     <div id="sidebar">
         <h2>Run Task</h2>
         <div style="margin-bottom: 20px;">
-            <textarea id="task-goal" style="width: 100%; height: 60px; border-radius: 4px; border: 1px solid #e2e8f0; padding: 8px; box-sizing: border-box; font-family: inherit;" placeholder="Enter task goal..."></textarea>
+            <div style="margin-bottom: 8px; display: flex; align-items: center; justify-content: space-between; font-size: 0.85rem; color: #475569;">
+                <label for="task-execution-mode-select" style="font-weight: 600;">Target Mode:</label>
+                <select id="task-execution-mode-select" onchange="onExecutionModeChange()" style="padding: 4px 8px; border-radius: 4px; border: 1px solid #cbd5e0; font-size: 0.82rem; background-color: #f8fafc; color: #334155; outline: none; cursor: pointer; flex: 1; margin-left: 10px;">
+                    <option value="smartwatch_bench">📷 Bancada Câmera (Multi-DUT / Sem ADB)</option>
+                    <option value="android">📱 Android Device (ADB)</option>
+                </select>
+            </div>
+            <textarea id="task-goal" style="width: 100%; height: 60px; border-radius: 4px; border: 1px solid #e2e8f0; padding: 8px; box-sizing: border-box; font-family: inherit;" placeholder="Descreva a leitura visual ou teste no dispositivo sob a câmera..."></textarea>
             <div style="margin-top: 8px; margin-bottom: 8px; display: flex; align-items: center; justify-content: space-between; font-size: 0.85rem; color: #475569;">
                 <label for="task-profile-select" style="font-weight: 600;">Agent Architecture:</label>
                 <select id="task-profile-select" style="padding: 4px 8px; border-radius: 4px; border: 1px solid #cbd5e0; font-size: 0.85rem; background-color: #f8fafc; color: #334155; outline: none; cursor: pointer; flex: 1; margin-left: 10px;">
@@ -255,6 +262,128 @@
                 <button class="refresh-btn" id="resume-btn" style="flex: 1; margin-bottom: 0; background-color: #38a169; display: none;" onclick="resumeTask()">Resume Task</button>
             </div>
             <div id="run-status" style="font-size: 0.85rem; margin-top: 5px;"></div>
+            <!-- Live Smartwatch Bench HITL Confirmation Panel -->
+            <div id="bench-hitl-panel" style="display: none; margin-top: 10px; padding: 10px; border-radius: 8px; background: #0f172a; color: #f8fafc; border: 1px solid #334155;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 0.78rem; font-weight: 700;">
+                    <span>⌚ Bancada HITL</span>
+                    <span id="bench-hitl-phase" style="padding: 2px 7px; border-radius: 999px; background: #1e293b; color: #7dd3fc;">Observando</span>
+                </div>
+                <div id="bench-hitl-img-wrap" style="display: none; background: #0b0f17; border-radius: 8px; overflow: hidden; margin-bottom: 8px; min-height: 420px; height: 420px; align-items: center; justify-content: center; position: relative; border: 1px solid #1e293b;">
+                    <img id="bench-hitl-img" src="" alt="Smartwatch ROI" style="width: 100%; height: 100%; max-width: 100%; max-height: 100%; object-fit: contain; margin: auto; display: block;" />
+                    <button type="button" onclick="openBenchFullscreenModal('hitl')" style="position: absolute; top: 8px; right: 8px; padding: 4px 8px; border-radius: 6px; border: 1px solid #475569; background: rgba(15, 23, 42, 0.85); color: #f8fafc; font-size: 0.72rem; font-weight: 700; cursor: pointer;">⛶ Expandir</button>
+                </div>
+                <div id="bench-hitl-instruction" style="font-size: 0.8rem; font-weight: 600; background: #1e293b; border-radius: 6px; padding: 7px 8px; margin-bottom: 6px; line-height: 1.35;">
+                    Observe a tela do smartwatch...
+                </div>
+                <div id="bench-hitl-metrics" style="font-size: 0.74rem; color: #94a3b8; margin-bottom: 6px;"></div>
+                <div id="bench-hitl-actions" style="display: none; gap: 6px; flex-wrap: wrap;">
+                    <button type="button" id="bench-hitl-confirm-btn" onclick="confirmBenchHitl('confirm')" style="flex: 1; padding: 7px 10px; border: none; border-radius: 6px; background: #10b981; color: #022c22; font-weight: 800; font-size: 0.78rem; cursor: pointer;">Confirmar Toque / Próximo Passo</button>
+                    <button type="button" onclick="confirmBenchHitl('skip')" style="padding: 7px 9px; border: 1px solid #475569; border-radius: 6px; background: #1e293b; color: #e2e8f0; font-weight: 600; font-size: 0.75rem; cursor: pointer;">Pular</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Compact Multi-DUT Bench Optical Focus, Profile & Quick Visual Read Panel -->
+        <div id="bench-optics-card" style="margin-bottom: 18px; border: 1px solid #cbd5e1; border-radius: 8px; background: #f8fafc; overflow: hidden;">
+            <button type="button" onclick="toggleBenchOpticsPanel()" style="width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 9px 12px; background: #0f172a; color: #f8fafc; border: none; cursor: pointer; font-weight: 700; font-size: 0.85rem;">
+                <span>📷 Bancada Câmera (Multi-DUT) · <span id="bench-active-profile-badge" style="color: #7dd3fc;">iOS / iPhone</span></span>
+                <span id="bench-optics-toggle-icon" style="color: #38bdf8;">▼</span>
+            </button>
+            <div id="bench-optics-body" style="display: none; padding: 10px 12px; font-size: 0.82rem; color: #1e293b;">
+                <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 8px;">
+                    <label for="bench-profile-select" style="font-weight: 700; font-size: 0.74rem; color: #475569; white-space: nowrap;">Perfil DUT:</label>
+                    <select id="bench-profile-select" onchange="selectBenchProfile(this.value)" style="flex: 1; padding: 4px 6px; border: 1px solid #94a3b8; border-radius: 4px; font-size: 0.78rem; font-weight: 700; background: #fff; color: #0f172a;">
+                        <option value="ios_iphone">iOS / iPhone</option>
+                        <option value="smartwatch">Smartwatch</option>
+                    </select>
+                </div>
+                <div style="display: flex; gap: 6px; margin-bottom: 8px; align-items: center;">
+                    <input id="bench-cam-idx" type="text" value="1" style="width: 48px; padding: 4px 6px; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 0.8rem;" title="Índice da câmera (0 ou 1)" />
+                    <select id="bench-cam-backend" style="flex: 1; padding: 4px 6px; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 0.78rem;">
+                        <option value="auto">Auto (DSHOW)</option>
+                        <option value="dshow">DirectShow</option>
+                        <option value="msmf">MSMF</option>
+                    </select>
+                    <button type="button" id="bench-connect-btn" class="refresh-btn" style="margin: 0; padding: 5px 8px; font-size: 0.78rem;" onclick="toggleBenchCamera()">Conectar</button>
+                </div>
+
+                <div style="display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; align-items: center;">
+                    <button type="button" class="bench-rot-btn" data-deg="0" onclick="setBenchRotation(0)" style="padding: 3px 7px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; font-size: 0.72rem; font-weight: 700; cursor: pointer;">0°</button>
+                    <button type="button" class="bench-rot-btn" data-deg="90" onclick="setBenchRotation(90)" style="padding: 3px 7px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; font-size: 0.72rem; font-weight: 700; cursor: pointer;">90° ↻</button>
+                    <button type="button" class="bench-rot-btn" data-deg="180" onclick="setBenchRotation(180)" style="padding: 3px 7px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; font-size: 0.72rem; font-weight: 700; cursor: pointer;">180°</button>
+                    <button type="button" class="bench-rot-btn" data-deg="270" onclick="setBenchRotation(270)" style="padding: 3px 7px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; font-size: 0.72rem; font-weight: 700; cursor: pointer;">270° ↺</button>
+                    <button type="button" onclick="rotateBench90()" style="padding: 3px 7px; border: 1px solid #0284c7; border-radius: 4px; background: #e0f2fe; color: #0369a1; font-size: 0.72rem; font-weight: 700; cursor: pointer;">Girar 90°</button>
+                </div>
+
+                <div style="display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; align-items: center; justify-content: space-between;">
+                    <div style="display: flex; gap: 4px;">
+                        <button type="button" class="bench-zoom-btn" data-zoom="1" onclick="setBenchZoom(1)" style="padding: 3px 6px; border: 1px solid #cbd5e1; border-radius: 4px; background: #0f172a; color: #fff; font-size: 0.71rem; font-weight: 700; cursor: pointer;">Fit</button>
+                        <button type="button" class="bench-zoom-btn" data-zoom="1.5" onclick="setBenchZoom(1.5)" style="padding: 3px 6px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; font-size: 0.71rem; font-weight: 700; cursor: pointer;">1.5x</button>
+                        <button type="button" class="bench-zoom-btn" data-zoom="2" onclick="setBenchZoom(2)" style="padding: 3px 6px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; font-size: 0.71rem; font-weight: 700; cursor: pointer;">2x</button>
+                        <button type="button" class="bench-zoom-btn" data-zoom="3" onclick="setBenchZoom(3)" style="padding: 3px 6px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; font-size: 0.71rem; font-weight: 700; cursor: pointer;">3x</button>
+                    </div>
+                    <button type="button" onclick="openBenchFullscreenModal('optics')" style="padding: 3px 8px; border: 1px solid #0f172a; border-radius: 4px; background: #0f172a; color: #f8fafc; font-size: 0.72rem; font-weight: 700; cursor: pointer;">⛶ Tela Cheia</button>
+                </div>
+
+                <div id="bench-preview-wrap" style="display: none; background: #0b0f17; border-radius: 8px; overflow: hidden; margin-bottom: 8px; min-height: 280px; height: 280px; align-items: center; justify-content: center;">
+                    <img id="bench-preview-img" src="" alt="Preview Bancada" style="width: 100%; height: 100%; max-width: 100%; max-height: 100%; object-fit: contain; margin: auto; display: block; transform-origin: center center; transition: transform 0.1s ease;" />
+                </div>
+
+                <div style="background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px; margin-bottom: 8px;">
+                    <div style="display: flex; justify-content: space-between; align-items: baseline;">
+                        <span style="color: #64748b; font-size: 0.72rem; font-weight: 700; text-transform: uppercase;">Nitidez (σ² Lap)</span>
+                        <span id="bench-lap-current" style="font-size: 1.25rem; font-weight: 800; color: #0f172a; font-variant-numeric: tabular-nums;">0.0</span>
+                    </div>
+                    <div style="height: 6px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin: 5px 0;">
+                        <div id="bench-lap-bar" style="height: 100%; width: 0%; background: #10b981; transition: width 0.2s;"></div>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.75rem; color: #475569;">
+                        <span>Pico: <strong id="bench-lap-peak" style="color: #059669;">0.0</strong></span>
+                        <button type="button" onclick="resetBenchPeak()" style="padding: 2px 7px; border: 1px solid #cbd5e1; border-radius: 4px; background: #f8fafc; cursor: pointer; font-size: 0.72rem; font-weight: 600;">Zerar Pico</button>
+                    </div>
+                </div>
+
+                <div id="bench-hw-status" style="font-size: 0.74rem; padding: 6px 8px; border-radius: 5px; background: #eff6ff; color: #1e3a8a; margin-bottom: 8px; line-height: 1.35;">
+                    Conecte a câmera para verificar suporte a foco por software.
+                </div>
+
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                    <label style="font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 6px;">
+                        <input type="checkbox" id="bench-af-toggle" onchange="applyBenchOptics(false)" />
+                        Autofoco (ON/OFF)
+                    </label>
+                    <span id="bench-focus-val-label" style="font-weight: 700; color: #2563eb;">Foco: 30</span>
+                </div>
+
+                <input type="range" id="bench-focus-slider" min="0" max="255" step="1" value="30" style="width: 100%; margin-bottom: 6px;" oninput="onBenchFocusInput(this.value)" />
+                <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-bottom: 8px;">
+                    <button type="button" onclick="nudgeBenchFocus(-5)" style="padding: 4px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; font-weight: 700; cursor: pointer;">-5</button>
+                    <button type="button" onclick="nudgeBenchFocus(-1)" style="padding: 4px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; font-weight: 700; cursor: pointer;">-1</button>
+                    <button type="button" onclick="nudgeBenchFocus(1)" style="padding: 4px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; font-weight: 700; cursor: pointer;">+1</button>
+                    <button type="button" onclick="nudgeBenchFocus(5)" style="padding: 4px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; font-weight: 700; cursor: pointer;">+5</button>
+                </div>
+
+                <div style="display: flex; justify-content: space-between; font-size: 0.74rem; margin-bottom: 2px;">
+                    <span>Exposição</span>
+                    <strong id="bench-exp-val-label">-6</strong>
+                </div>
+                <input type="range" id="bench-exp-slider" min="-13" max="0" step="0.5" value="-6" style="width: 100%; margin-bottom: 8px;" oninput="onBenchExpInput(this.value)" />
+
+                <button type="button" class="refresh-btn" style="width: 100%; margin: 0 0 6px 0; background: #0284c7;" onclick="applyBenchOptics(true)">💾 Aplicar / Salvar no Perfil</button>
+                <button type="button" id="bench-observe-btn" class="refresh-btn" style="width: 100%; margin: 0; background: #0f172a;" onclick="captureAndDescribeBench()">📸 Capturar &amp; Ler Tela (VLM)</button>
+                <div id="bench-save-feedback" style="font-size: 0.73rem; color: #059669; margin-top: 5px;"></div>
+                <div id="bench-observe-result" style="display: none; margin-top: 8px; padding: 8px; border-radius: 6px; background: #fff; border: 1px solid #cbd5e1;">
+                    <img id="bench-observe-img" src="" alt="Screenshot retificado" style="width: 100%; max-height: 240px; object-fit: contain; background: #0b0f17; border-radius: 6px; margin-top: 0; margin-bottom: 6px;" />
+                    <div id="bench-observe-metrics" style="font-size: 0.71rem; color: #0369a1; font-weight: 700; margin-bottom: 6px;"></div>
+                    <div id="bench-observe-text" style="font-size: 0.76rem; color: #0f172a; white-space: pre-wrap; max-height: 150px; overflow-y: auto; background: #f8fafc; padding: 6px; border-radius: 4px; border: 1px solid #e2e8f0; margin-bottom: 6px;"></div>
+                    <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;">
+                        <button type="button" onclick="auditBenchObservation('ACCURATE')" style="padding: 4px; border: 1px solid #16a34a; border-radius: 4px; background: #dcfce7; color: #166534; font-size: 0.72rem; font-weight: 700; cursor: pointer;">Correto</button>
+                        <button type="button" onclick="auditBenchObservation('PARTIAL')" style="padding: 4px; border: 1px solid #eab308; border-radius: 4px; background: #fef9c3; color: #854d0e; font-size: 0.72rem; font-weight: 700; cursor: pointer;">Parcial</button>
+                        <button type="button" onclick="auditBenchObservation('HALLUCINATION_OR_ERROR')" style="padding: 4px; border: 1px solid #dc2626; border-radius: 4px; background: #fee2e2; color: #991b1b; font-size: 0.72rem; font-weight: 700; cursor: pointer;">Erro</button>
+                    </div>
+                    <div id="bench-audit-feedback" style="font-size: 0.71rem; color: #059669; margin-top: 4px;"></div>
+                </div>
+            </div>
         </div>
         <h2>Sessions</h2>
         <div style="display: flex; gap: 10px; margin-bottom: 10px;">
@@ -1119,10 +1248,122 @@
             }
         }
 
+        let _activeBenchHitlSessionId = null;
+        let _activeBenchHitlActionId = null;
+
+        function onExecutionModeChange() {
+            const modeEl = document.getElementById('task-execution-mode-select');
+            const goalEl = document.getElementById('task-goal');
+            if (!modeEl || !goalEl) return;
+            if (modeEl.value === 'smartwatch_bench') {
+                goalEl.placeholder = 'Descreva o teste ou leitura no smartwatch...';
+            } else {
+                goalEl.placeholder = 'Enter task goal...';
+            }
+        }
+
+        async function initExecutionModeDefault() {
+            try {
+                const res = await fetch('/api/run/defaults');
+                if (!res.ok) return;
+                const defaults = await res.json();
+                const modeEl = document.getElementById('task-execution-mode-select');
+                if (modeEl && defaults && defaults.default_execution_mode) {
+                    modeEl.value = defaults.default_execution_mode === 'smartwatch_bench' ? 'smartwatch_bench' : 'android';
+                }
+                onExecutionModeChange();
+            } catch (e) {
+                onExecutionModeChange();
+            }
+        }
+
+        function updateBenchHitlUI(benchHitl) {
+            const panel = document.getElementById('bench-hitl-panel');
+            if (!panel) return;
+            if (!benchHitl || !benchHitl.session_id) {
+                panel.style.display = 'none';
+                _activeBenchHitlSessionId = null;
+                _activeBenchHitlActionId = null;
+                return;
+            }
+            const isTerminal = ['completed', 'failed', 'cancelled'].includes(benchHitl.status);
+            if (isTerminal && !benchHitl.pending_action) {
+                panel.style.display = 'none';
+                _activeBenchHitlSessionId = null;
+                _activeBenchHitlActionId = null;
+                return;
+            }
+            panel.style.display = 'block';
+            _activeBenchHitlSessionId = benchHitl.session_id;
+            _activeBenchHitlActionId = benchHitl.pending_action ? benchHitl.pending_action.action_id : null;
+
+            const phaseEl = document.getElementById('bench-hitl-phase');
+            if (phaseEl) {
+                const waiting = benchHitl.status === 'waiting_human';
+                phaseEl.textContent = waiting ? 'Aguardando Toque' : 'Observando';
+                phaseEl.style.background = waiting ? 'rgba(245, 158, 11, 0.25)' : '#1e293b';
+                phaseEl.style.color = waiting ? '#fcd34d' : '#7dd3fc';
+            }
+            const instrEl = document.getElementById('bench-hitl-instruction');
+            if (instrEl) {
+                instrEl.textContent = (benchHitl.pending_action && benchHitl.pending_action.instruction_pt)
+                    || benchHitl.current_instruction
+                    || 'Observe a tela do smartwatch...';
+            }
+            const metricsEl = document.getElementById('bench-hitl-metrics');
+            if (metricsEl) {
+                const lap = typeof benchHitl.laplacian_variance === 'number'
+                    ? benchHitl.laplacian_variance.toFixed(1)
+                    : '0.0';
+                metricsEl.textContent = `Câmera ${benchHitl.camera_source || '1'} · Passo ${benchHitl.step_number || 0} · σ² Lap: ${lap}`;
+            }
+            const imgWrap = document.getElementById('bench-hitl-img-wrap');
+            const imgEl = document.getElementById('bench-hitl-img');
+            if (imgWrap && imgEl && benchHitl.has_frame) {
+                imgWrap.style.display = 'flex';
+                const frameUrl = `/api/bench/runs/${encodeURIComponent(benchHitl.session_id)}/frame?overlay=true&seq=${benchHitl.frame_seq || 0}&t=${Date.now()}`;
+                imgEl.src = frameUrl;
+                const fsImg = document.getElementById('bench-fs-img');
+                if (benchFullscreenMode === 'hitl' && fsImg) {
+                    fsImg.src = frameUrl;
+                }
+            }
+            const actionsEl = document.getElementById('bench-hitl-actions');
+            if (actionsEl) {
+                actionsEl.style.display = benchHitl.pending_action ? 'flex' : 'none';
+            }
+        }
+
+        async function confirmBenchHitl(decision) {
+            if (!_activeBenchHitlSessionId) return;
+            const btn = document.getElementById('bench-hitl-confirm-btn');
+            if (btn) btn.disabled = true;
+            try {
+                const res = await fetch(`/api/bench/runs/${encodeURIComponent(_activeBenchHitlSessionId)}/confirm`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        decision: decision || 'confirm',
+                        action_id: _activeBenchHitlActionId
+                    })
+                });
+                const data = await res.json();
+                if (res.ok && data.state) {
+                    updateBenchHitlUI(data.state);
+                }
+            } catch (err) {
+                console.error('Failed to confirm bench step:', err);
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
+
         async function runTask() {
             const goal = document.getElementById('task-goal').value;
             const profileElement = document.getElementById('task-profile-select');
             const profile = profileElement ? profileElement.value : 'flash';
+            const modeElement = document.getElementById('task-execution-mode-select');
+            const executionMode = modeElement ? modeElement.value : 'android';
             const statusDiv = document.getElementById('run-status');
             if (!goal) {
                 statusDiv.innerHTML = '<span style="color: #e53e3e;">Please enter a goal</span>';
@@ -1130,18 +1371,20 @@
             }
             statusDiv.innerHTML = '<span style="color: #d69e2e;">Starting task...</span>';
             try {
+                const payload = { goal: goal, profile: profile, execution_mode: executionMode };
                 const res = await fetch('/api/run', {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json'
                     },
-                    body: JSON.stringify({ goal: goal, profile: profile })
+                    body: JSON.stringify(payload)
                 });
                 const data = await res.json();
                 if (res.ok) {
                     statusDiv.innerHTML = `<span style="color: #38a169;">Task started!</span>`;
                     document.getElementById('task-goal').value = '';
                     setTimeout(loadSessions, 2000);
+                    setTimeout(checkTaskStatus, 600);
                 } else {
                     statusDiv.innerHTML = `<span style="color: #e53e3e;">Failed: ${escapeHtml(data.detail || 'Unknown error')}</span>`;
                 }
@@ -3655,6 +3898,7 @@
                 if (data.session_id === currentSessionId && data.background_tasks) {
                     updateBackgroundTasksUI(data.background_tasks);
                 }
+                updateBenchHitlUI(data.bench_hitl || null);
             } catch (e) {
                 // ignore connection errors
             } finally {
@@ -3704,6 +3948,7 @@
         }
 
         // Initial load
+        initExecutionModeDefault();
         loadSessions();
     </script>
     
@@ -3782,6 +4027,382 @@
                 });
             }
         });
+
+        let benchConnected = false;
+        let benchPollTimer = null;
+        let benchRotationDeg = 0;
+        let benchZoomLevel = 1;
+        let benchFullscreenMode = null;
+        let benchActiveProfileId = 'ios_iphone';
+        let benchLastObserveRunId = null;
+
+        function syncBenchRotationButtons() {
+            document.querySelectorAll('.bench-rot-btn').forEach((btn) => {
+                const deg = Number(btn.getAttribute('data-deg'));
+                const active = deg === benchRotationDeg;
+                btn.style.background = active ? '#1a73e8' : '#fff';
+                btn.style.color = active ? '#fff' : '#1e293b';
+                btn.style.borderColor = active ? '#1a73e8' : '#cbd5e1';
+            });
+        }
+
+        function setBenchRotation(deg) {
+            benchRotationDeg = ((Number(deg) % 360) + 360) % 360;
+            syncBenchRotationButtons();
+            applyBenchOptics(false);
+        }
+
+        function rotateBench90() {
+            setBenchRotation((benchRotationDeg + 90) % 360);
+        }
+
+        function setBenchZoom(level) {
+            benchZoomLevel = Number(level) || 1;
+            const transform = benchZoomLevel > 1 ? `scale(${benchZoomLevel})` : 'scale(1)';
+            const previewImg = document.getElementById('bench-preview-img');
+            const fsImg = document.getElementById('bench-fs-img');
+            if (previewImg) previewImg.style.transform = transform;
+            if (fsImg) fsImg.style.transform = transform;
+            document.querySelectorAll('.bench-zoom-btn').forEach((btn) => {
+                const z = Number(btn.getAttribute('data-zoom'));
+                const active = z === benchZoomLevel;
+                btn.style.background = active ? '#0f172a' : '#fff';
+                btn.style.color = active ? '#fff' : '#1e293b';
+            });
+        }
+
+        function openBenchFullscreenModal(mode) {
+            benchFullscreenMode = mode || 'optics';
+            let modal = document.getElementById('bench-fullscreen-modal');
+            if (!modal) {
+                modal = document.createElement('div');
+                modal.id = 'bench-fullscreen-modal';
+                modal.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(2,6,23,0.86);display:flex;align-items:center;justify-content:center;padding:2.5vh 2.5vw;box-sizing:border-box;';
+                modal.innerHTML = `
+                    <div onclick="event.stopPropagation()" style="width:92vw;height:90vh;background:#0b0f17;border:1px solid #334155;border-radius:14px;display:flex;flex-direction:column;overflow:hidden;color:#f8fafc;">
+                        <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:#0f172a;border-bottom:1px solid #1e293b;gap:8px;flex-wrap:wrap;">
+                            <strong id="bench-fs-title" style="font-size:0.9rem;">Bancada Smartwatch — Tela Cheia</strong>
+                            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                <span id="bench-fs-lap" style="font-size:0.82rem;color:#34d399;font-weight:700;">σ² Lap: 0.0</span>
+                                <button type="button" onclick="rotateBench90()" style="padding:4px 9px;border-radius:6px;border:1px solid #38bdf8;background:#1e293b;color:#7dd3fc;font-weight:700;font-size:0.76rem;cursor:pointer;">↻ Girar 90°</button>
+                                <button type="button" onclick="setBenchZoom(1)" style="padding:4px 8px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:0.75rem;cursor:pointer;">Fit</button>
+                                <button type="button" onclick="setBenchZoom(1.5)" style="padding:4px 8px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:0.75rem;cursor:pointer;">1.5x</button>
+                                <button type="button" onclick="setBenchZoom(2)" style="padding:4px 8px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:0.75rem;cursor:pointer;">2x</button>
+                                <button type="button" onclick="setBenchZoom(3)" style="padding:4px 8px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:0.75rem;cursor:pointer;">3x</button>
+                                <button type="button" onclick="applyBenchOptics(true)" style="padding:4px 10px;border-radius:6px;border:none;background:#0284c7;color:#fff;font-weight:700;font-size:0.76rem;cursor:pointer;">💾 Salvar</button>
+                                <button type="button" onclick="closeBenchFullscreenModal()" style="padding:4px 10px;border-radius:6px;border:1px solid #64748b;background:#1e293b;color:#fff;font-weight:700;font-size:0.76rem;cursor:pointer;">✕ Fechar (Esc)</button>
+                            </div>
+                        </div>
+                        <div style="flex:1;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#0b0f17;">
+                            <img id="bench-fs-img" src="" alt="Preview Tela Cheia" style="width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;margin:auto;display:block;transform-origin:center center;transition:transform 0.1s ease;" />
+                        </div>
+                    </div>`;
+                modal.addEventListener('click', closeBenchFullscreenModal);
+                document.body.appendChild(modal);
+            }
+            modal.style.display = 'flex';
+            const fsImg = document.getElementById('bench-fs-img');
+            const srcImg = benchFullscreenMode === 'hitl'
+                ? document.getElementById('bench-hitl-img')
+                : document.getElementById('bench-preview-img');
+            if (fsImg && srcImg) {
+                fsImg.src = srcImg.src;
+            }
+            setBenchZoom(benchZoomLevel);
+        }
+
+        function closeBenchFullscreenModal() {
+            const modal = document.getElementById('bench-fullscreen-modal');
+            if (modal) modal.style.display = 'none';
+            benchFullscreenMode = null;
+        }
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && benchFullscreenMode) {
+                closeBenchFullscreenModal();
+            }
+        });
+
+        function toggleBenchOpticsPanel() {
+            const body = document.getElementById('bench-optics-body');
+            const icon = document.getElementById('bench-optics-toggle-icon');
+            if (!body) return;
+            const opening = body.style.display === 'none';
+            body.style.display = opening ? 'block' : 'none';
+            if (icon) icon.textContent = opening ? '▲' : '▼';
+            if (opening) {
+                refreshBenchStatus(false, true);
+                if (!benchPollTimer) {
+                    benchPollTimer = setInterval(() => {
+                        if (benchConnected) refreshBenchStatus(true, false);
+                    }, 600);
+                }
+            }
+        }
+
+        function updateBenchUI(data, syncInputs) {
+            if (!data) return;
+            benchConnected = Boolean(data.connected);
+            if (data.active_profile) {
+                benchActiveProfileId = String(data.active_profile);
+            }
+            const profileSel = document.getElementById('bench-profile-select');
+            const profileBadge = document.getElementById('bench-active-profile-badge');
+            if (profileSel && Array.isArray(data.profiles) && data.profiles.length > 0) {
+                const prev = profileSel.value;
+                profileSel.innerHTML = data.profiles
+                    .map((p) => `<option value="${escapeHtml(p.profile_id)}">${escapeHtml(p.display_name || p.profile_id)}</option>`)
+                    .join('');
+                profileSel.value = benchActiveProfileId || prev;
+            } else if (profileSel && benchActiveProfileId) {
+                profileSel.value = benchActiveProfileId;
+            }
+            if (profileBadge) {
+                profileBadge.textContent = data.calibration?.display_name || benchActiveProfileId;
+            }
+            const btn = document.getElementById('bench-connect-btn');
+            const previewWrap = document.getElementById('bench-preview-wrap');
+            const previewImg = document.getElementById('bench-preview-img');
+            if (btn) {
+                btn.textContent = benchConnected ? 'Desconectar' : 'Conectar';
+                btn.style.backgroundColor = benchConnected ? '#dc2626' : '#3182ce';
+            }
+            if (previewWrap && previewImg) {
+                if (benchConnected) {
+                    previewWrap.style.display = 'flex';
+                    if (!previewImg.src || !previewImg.src.includes('/api/bench/camera/stream')) {
+                        previewImg.src = '/api/bench/camera/stream?view=roi&annotate=true&t=' + Date.now();
+                    }
+                } else {
+                    previewWrap.style.display = 'none';
+                    previewImg.src = '';
+                }
+            }
+
+            const sharp = data.sharpness || {};
+            const lapEl = document.getElementById('bench-lap-current');
+            const peakEl = document.getElementById('bench-lap-peak');
+            const barEl = document.getElementById('bench-lap-bar');
+            const fsLapEl = document.getElementById('bench-fs-lap');
+            if (lapEl) lapEl.textContent = Number(sharp.laplacian_variance || 0).toFixed(1);
+            if (fsLapEl) fsLapEl.textContent = 'σ² Lap: ' + Number(sharp.laplacian_variance || 0).toFixed(1);
+            if (peakEl) peakEl.textContent = Number(sharp.peak_sharpness || 0).toFixed(1);
+            if (barEl) {
+                const pct = Math.max(0, Math.min(100, Math.round((sharp.ratio_to_peak || 0) * 100)));
+                barEl.style.width = pct + '%';
+            }
+
+            const optics = data.optics || {};
+            const hwEl = document.getElementById('bench-hw-status');
+            if (hwEl && optics.status_message) {
+                hwEl.textContent = optics.status_message;
+                hwEl.style.background = optics.opened && !optics.focus_supported ? '#fffbeb' : '#eff6ff';
+                hwEl.style.color = optics.opened && !optics.focus_supported ? '#92400e' : '#1e3a8a';
+            }
+
+            if (syncInputs) {
+                const camIdxEl = document.getElementById('bench-cam-idx');
+                const savedCam = data.calibration?.camera_source || data.camera_source;
+                if (camIdxEl && savedCam !== null && savedCam !== undefined) {
+                    camIdxEl.value = String(savedCam);
+                }
+                const savedRot = data.rotation_deg ?? data.calibration?.rotation_deg ?? data.calibration?.camera_rotation_deg ?? 0;
+                if ([0, 90, 180, 270].includes(Number(savedRot))) {
+                    benchRotationDeg = Number(savedRot);
+                    syncBenchRotationButtons();
+                }
+                const afEl = document.getElementById('bench-af-toggle');
+                const focEl = document.getElementById('bench-focus-slider');
+                const focLbl = document.getElementById('bench-focus-val-label');
+                const expEl = document.getElementById('bench-exp-slider');
+                const expLbl = document.getElementById('bench-exp-val-label');
+                const afVal = optics.autofocus ?? data.calibration?.autofocus;
+                const focVal = optics.focus_value ?? data.calibration?.focus_value;
+                const expVal = optics.exposure ?? data.calibration?.exposure;
+                if (afEl && afVal !== null && afVal !== undefined) afEl.checked = Boolean(afVal);
+                if (focEl && focVal !== null && focVal !== undefined) {
+                    focEl.value = String(Math.round(focVal));
+                    if (focLbl) focLbl.textContent = 'Foco: ' + Math.round(focVal);
+                }
+                if (expEl && expVal !== null && expVal !== undefined) {
+                    expEl.value = String(expVal);
+                    if (expLbl) expLbl.textContent = String(expVal);
+                }
+            }
+        }
+
+        async function refreshBenchStatus(refresh, syncInputs) {
+            try {
+                const res = await fetch('/api/bench/camera/status?refresh=' + (refresh ? 'true' : 'false'));
+                if (res.ok) updateBenchUI(await res.json(), syncInputs);
+            } catch (_) {}
+        }
+
+        async function toggleBenchCamera() {
+            const fb = document.getElementById('bench-save-feedback');
+            if (fb) fb.textContent = '';
+            if (benchConnected) {
+                const res = await fetch('/api/bench/camera/disconnect', { method: 'POST' });
+                if (res.ok) updateBenchUI(await res.json(), false);
+                return;
+            }
+            const camIdx = (document.getElementById('bench-cam-idx')?.value || '0').trim();
+            const backend = document.getElementById('bench-cam-backend')?.value || 'auto';
+            const res = await fetch('/api/bench/camera/connect', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ camera_source: camIdx, backend: backend }),
+            });
+            if (res.ok) {
+                updateBenchUI(await res.json(), true);
+            } else {
+                const err = await res.json().catch(() => ({}));
+                if (fb) {
+                    fb.style.color = '#dc2626';
+                    fb.textContent = err.detail || 'Erro ao conectar câmera.';
+                }
+            }
+        }
+
+        function onBenchFocusInput(val) {
+            const afEl = document.getElementById('bench-af-toggle');
+            const lbl = document.getElementById('bench-focus-val-label');
+            if (afEl) afEl.checked = false;
+            if (lbl) lbl.textContent = 'Foco: ' + val;
+            applyBenchOptics(false);
+        }
+
+        function nudgeBenchFocus(delta) {
+            const slider = document.getElementById('bench-focus-slider');
+            if (!slider) return;
+            const next = Math.max(0, Math.min(255, Number(slider.value || 0) + delta));
+            slider.value = String(next);
+            onBenchFocusInput(next);
+        }
+
+        function onBenchExpInput(val) {
+            const lbl = document.getElementById('bench-exp-val-label');
+            if (lbl) lbl.textContent = String(val);
+            applyBenchOptics(false);
+        }
+
+        async function applyBenchOptics(save) {
+            const af = Boolean(document.getElementById('bench-af-toggle')?.checked);
+            const focus = Number(document.getElementById('bench-focus-slider')?.value || 0);
+            const exp = Number(document.getElementById('bench-exp-slider')?.value || -6);
+            const res = await fetch('/api/bench/camera/optics', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    autofocus: af,
+                    focus_value: af ? null : focus,
+                    exposure: exp,
+                    rotation_deg: benchRotationDeg,
+                    save: Boolean(save),
+                    record_baseline: Boolean(save),
+                }),
+            });
+            if (res.ok) {
+                const data = await res.json();
+                updateBenchUI(data, false);
+                const fb = document.getElementById('bench-save-feedback');
+                if (fb && save) {
+                    fb.style.color = '#059669';
+                    fb.textContent = `Salvo no perfil "${data.calibration?.display_name || benchActiveProfileId}"!`;
+                }
+            }
+        }
+
+        async function selectBenchProfile(profileId) {
+            const fb = document.getElementById('bench-save-feedback');
+            const res = await fetch('/api/bench/profiles/select', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ profile_id: profileId }),
+            });
+            if (res.ok) {
+                const data = await res.json();
+                updateBenchUI(data, true);
+                const previewImg = document.getElementById('bench-preview-img');
+                if (benchConnected && previewImg) {
+                    previewImg.src = '/api/bench/camera/stream?view=roi&annotate=true&t=' + Date.now();
+                }
+                if (fb) {
+                    fb.style.color = '#0284c7';
+                    fb.textContent = `Perfil ativo: ${data.calibration?.display_name || profileId} (rot ${data.rotation_deg || 0}°).`;
+                }
+            }
+        }
+
+        async function captureAndDescribeBench() {
+            const btn = document.getElementById('bench-observe-btn');
+            const fb = document.getElementById('bench-save-feedback');
+            const box = document.getElementById('bench-observe-result');
+            const auditFb = document.getElementById('bench-audit-feedback');
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = '⏳ Capturando & Lendo...';
+            }
+            if (auditFb) auditFb.textContent = '';
+            try {
+                const customPrompt = (document.getElementById('task-goal')?.value || '').trim();
+                const res = await fetch('/api/bench/observe', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        prompt: customPrompt || null,
+                        profile_id: benchActiveProfileId,
+                    }),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    if (fb) {
+                        fb.style.color = '#dc2626';
+                        fb.textContent = data.detail || 'Erro ao capturar e ler tela.';
+                    }
+                    return;
+                }
+                benchLastObserveRunId = data.run_id;
+                if (box) box.style.display = 'block';
+                const imgEl = document.getElementById('bench-observe-img');
+                if (imgEl && data.image_rect_url) imgEl.src = data.image_rect_url + '&t=' + Date.now();
+                const metricsEl = document.getElementById('bench-observe-metrics');
+                if (metricsEl) {
+                    metricsEl.textContent = `VLM: ${Math.round(data.vlm_latency_ms || 0)}ms · ${data.image_payload_kb} KB · σ² Lap: ${data.laplacian_var} · ${data.provider}/${data.model_name}`;
+                }
+                const textEl = document.getElementById('bench-observe-text');
+                if (textEl) textEl.textContent = data.vlm_response_text || '';
+                if (fb) {
+                    fb.style.color = '#059669';
+                    fb.textContent = `Coleta ${data.run_id} salva em logs/bench_runs/!`;
+                }
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = '📸 Capturar & Ler Tela (VLM)';
+                }
+            }
+        }
+
+        async function auditBenchObservation(verdict) {
+            if (!benchLastObserveRunId) return;
+            const auditFb = document.getElementById('bench-audit-feedback');
+            const res = await fetch(`/api/bench/observe/${encodeURIComponent(benchLastObserveRunId)}/audit`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ human_audit: verdict }),
+            });
+            if (res.ok && auditFb) {
+                auditFb.textContent = `Auditoria "${verdict}" salva em JSON e CSV!`;
+            }
+        }
+
+        refreshBenchStatus(false, true);
+
+        async function resetBenchPeak() {
+            const res = await fetch('/api/bench/camera/reset-peak', { method: 'POST' });
+            if (res.ok) updateBenchUI(await res.json(), false);
+        }
     </script>
 </body>
 </html>

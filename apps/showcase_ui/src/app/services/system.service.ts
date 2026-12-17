@@ -20,6 +20,7 @@ import { Observable, finalize, shareReplay, tap } from 'rxjs';
 import {
   AdbServerConnectionResponse,
   AdbServerStatus,
+  ExecutionMode,
   SystemReadinessReport,
   DeviceInfo,
   ProbeResult,
@@ -34,6 +35,8 @@ export class SystemService {
   private http = inject(HttpClient);
 
   // Core reactive signals
+  public executionMode = signal<ExecutionMode>('android');
+  public isBenchMode = computed(() => this.executionMode() === 'smartwatch_bench');
   public readinessReport = signal<SystemReadinessReport | null>(null);
   public hasReadinessReport = computed(() => this.readinessReport() !== null);
   public isLoading = signal<boolean>(false);
@@ -56,6 +59,8 @@ export class SystemService {
   public configProbe = computed(() => this.probes().find(p => p.id === 'system_config') || null);
   public toolchainProbe = computed(() => this.probes().find(p => p.id === 'toolchain') || null);
   public adbProbe = computed(() => this.probes().find(p => p.id === 'android_adb') || null);
+  public benchCalibrationProbe = computed(() => this.probes().find(p => p.id === 'bench_calibration') || null);
+  public benchCameraProbe = computed(() => this.probes().find(p => p.id === 'bench_camera') || null);
   public llmProbe = computed(() => this.probes().find(p => p.id === 'gemini_api_key' || p.id === 'llm_api_key') || null);
   public geminiProbe = computed(() => this.llmProbe());
   public ocrProbe = computed(() => this.probes().find(p => p.id === 'vision_ocr_key' || p.id === 'ocr_api_key') || null);
@@ -64,10 +69,13 @@ export class SystemService {
   public isEnvironmentReady = computed(() => {
     const py = this.pythonProbe();
     const cfg = this.configProbe();
-    const adb = this.adbProbe();
-    const tc = this.toolchainProbe();
     const pyOk = py?.status === 'pass';
     const cfgOk = cfg?.status === 'pass';
+    if (this.executionMode() === 'smartwatch_bench') {
+      return pyOk && cfgOk;
+    }
+    const adb = this.adbProbe();
+    const tc = this.toolchainProbe();
     const adbInstalled = adb?.metadata?.['installed'] ?? (adb?.status !== 'fail');
     const tcOk = tc?.status === 'pass' || tc?.is_blocker === false;
     return pyOk && cfgOk && adbInstalled && tcOk;
@@ -145,6 +153,11 @@ export class SystemService {
   });
 
   public isDeviceReady = computed(() => {
+    if (this.executionMode() === 'smartwatch_bench') {
+      const cal = this.benchCalibrationProbe();
+      const cam = this.benchCameraProbe();
+      return cal?.status === 'pass' && cam?.status === 'pass';
+    }
     const adb = this.adbProbe();
     return adb?.status === 'pass';
   });
@@ -258,6 +271,20 @@ export class SystemService {
   }
 
   /**
+   * Switch active execution mode ('smartwatch_bench' vs 'android') and re-evaluate prerequisites.
+   */
+  public setExecutionMode(mode: ExecutionMode, forceRefresh: boolean = false): void {
+    const changed = this.executionMode() !== mode;
+    this.executionMode.set(mode);
+    if (changed) {
+      this.readinessRequest$ = null;
+      this.lastAppliedReportJson = null;
+      this.readinessReport.set(null);
+      this.fetchReadiness(false, forceRefresh).subscribe({ error: () => {} });
+    }
+  }
+
+  /**
    * Fetch latest system readiness report from backend
    * @param silent If true, updates signals silently without triggering global isLoading spinner
    */
@@ -275,12 +302,24 @@ export class SystemService {
       return this.readinessRequest$;
     }
 
+    const activeMode = this.executionMode();
+    const params: Record<string, string | boolean> = {};
+    if (forceRefresh) {
+      params['force'] = true;
+    }
+    if (activeMode === 'smartwatch_bench') {
+      params['mode'] = 'smartwatch_bench';
+    }
+
     const request$ = this.http.get<SystemReadinessReport>('/api/system/readiness', {
-      params: forceRefresh ? { force: true } : {}
+      params
     }).pipe(
       tap({
         next: (report) => {
-          this.applyReadinessReport(report);
+          // Ignore stale responses if the operator switched execution modes mid-flight.
+          if (this.executionMode() === activeMode) {
+            this.applyReadinessReport(report);
+          }
         },
         error: (err) => {
           console.error('Failed to fetch system readiness:', err);

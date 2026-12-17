@@ -7,13 +7,13 @@
   // 1. Global Default Model (Applied to all sub-agents unless overridden below)
   // ------------------------------------------------------------------------------
   "default": {
-    "provider": "ollama",
-    "model": "ornith-1.5:35b",
-    "thinking_level": "medium",
+    "provider": "google",
+    "model": "gemini-3.5-flash-lite",
+    "thinking_level": "low",
     "fallback": {
-      "provider": "openai",
-      "model": "ornith-1.5:35b",
-      "thinking_level": "medium"
+      "provider": "google",
+      "model": "gemini-3.1-flash-lite",
+      "thinking_level": "low"
     }
   },
 

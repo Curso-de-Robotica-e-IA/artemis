@@ -50,6 +50,7 @@ class DevicePlatform(StrEnum):
     """Mobile device platform enumeration."""
 
     ANDROID = "android"
+    SMARTWATCH_BENCH = "smartwatch_bench"
 
 
 class DeviceContext(BaseModel):

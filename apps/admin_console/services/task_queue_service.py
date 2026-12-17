@@ -463,6 +463,51 @@ class TaskQueueService:
                     break
 
     @classmethod
+    def _initialize_bench_run(cls, task_item: dict[str, Any], sess_id: Any, goal: str) -> None:
+        """Initializes `logs/bench_runs/<session_id>/` when starting a smartwatch_bench task."""
+        if task_item.get("execution_mode") != "smartwatch_bench" or not sess_id:
+            return
+        try:
+            from artemis.vision_bench.web_hitl import BenchRunStore
+
+            store = BenchRunStore(str(sess_id))
+            store.initialize(
+                goal=goal,
+                camera_source=str(task_item.get("bench_camera_source") or "1"),
+                calibration_path=task_item.get("bench_calibration_path"),
+                laplacian_baseline=task_item.get("bench_laplacian_baseline"),
+            )
+        except (OSError, ValueError) as exc:
+            logger.warning(f"[QueueWorker] Could not initialize bench run store for {sess_id}: {exc}")
+
+    @classmethod
+    def _finalize_bench_run(cls, sess_id: str, verdict: str) -> None:
+        """Persists the terminal oracle verdict in `logs/bench_runs/<session_id>/metrics.json`."""
+        try:
+            from artemis.vision_bench.web_hitl import BenchRunStore
+
+            store = BenchRunStore(sess_id)
+            if store.exists():
+                store.finalize_run(oracle_verdict=verdict)
+        except (OSError, ValueError) as exc:
+            logger.debug(f"[QueueWorker] Bench run finalization skipped for {sess_id}: {exc}")
+
+    @classmethod
+    def _abort_bench_hitl(cls, sess_id: Any) -> None:
+        """Unblocks any waiting WebHumanBenchTransport when a bench task is stopped."""
+        if not sess_id:
+            return
+        try:
+            from artemis.vision_bench.web_hitl import BenchRunStore
+
+            store = BenchRunStore(str(sess_id))
+            if store.exists():
+                store.submit_decision("abort", note="Stopped from Artemis console.")
+                store.finalize_run(oracle_verdict="cancelled")
+        except (OSError, ValueError, LookupError):
+            pass
+
+    @classmethod
     def _begin_task_run(
         cls,
         task_item: dict[str, Any],
@@ -485,6 +530,7 @@ class TaskQueueService:
         state.current_profile = profile
         state.active_session_id = sess_id
 
+        cls._initialize_bench_run(task_item, sess_id, goal)
         cls._broadcast_startup_progress(sess_id, "launching", "Starting the execution process")
 
         # Broadcast session_started so all connected clients know the task has started
@@ -495,6 +541,7 @@ class TaskQueueService:
                 "initial_goal": goal,
                 "profile": profile,
                 "device_serial": task_item.get("device_serial"),
+                "execution_mode": task_item.get("execution_mode", "android"),
             },
         )
 
@@ -564,7 +611,28 @@ class TaskQueueService:
         if app_path:
             cmd.extend(["--app-path", str(app_path)])
         device_serial = task_item.get("device_serial")
-        if device_serial:
+        execution_mode = str(task_item.get("execution_mode") or "android").strip().lower()
+        if execution_mode == "smartwatch_bench":
+            from artemis.vision_bench.web_hitl import resolve_bench_runs_dir
+
+            camera_source = str(task_item.get("bench_camera_source") or "1")
+            calibration_path = str(
+                task_item.get("bench_calibration_path") or "config/bench_calibration.json"
+            )
+            env["ARTEMIS_DRIVER_BACKEND"] = "bench_camera"
+            env["ARTEMIS_ACTUATOR_BACKEND"] = "bench_web_human"
+            env["ARTEMIS_BENCH_WEB_HITL"] = "1"
+            env["VISION_ONLY_MODE"] = "true"
+            env["ARTEMIS_BENCH_CAMERA_SOURCE"] = camera_source
+            env["ARTEMIS_BENCH_CALIBRATION_PATH"] = calibration_path
+            if task_item.get("bench_profile_id"):
+                env["ARTEMIS_BENCH_PROFILE"] = str(task_item["bench_profile_id"])
+            env["ARTEMIS_BENCH_PREVIEW"] = "false"
+            env["ARTEMIS_KEEP_DEVICE_AWAKE"] = "false"
+            env["ARTEMIS_BENCH_RUNS_DIR"] = str(resolve_bench_runs_dir())
+            env["ARTEMIS_DEVICE_ID"] = str(device_serial or "smartwatch-bench")
+            cmd.extend(["--device-serial", str(device_serial or "smartwatch-bench")])
+        elif device_serial:
             cmd.extend(["--device-serial", str(device_serial)])
             env["ADB_DEVICE_SERIAL"] = str(device_serial)
         return cmd, env
@@ -591,6 +659,7 @@ class TaskQueueService:
             "adb_endpoint": target.endpoint.to_dict(),
             "goal": goal,
             "profile": profile,
+            "execution_mode": task_item.get("execution_mode", "android"),
         }
         if sess_id:
             try:
@@ -851,6 +920,18 @@ class TaskQueueService:
                 raise ValueError("Queued task must contain a non-empty string goal.")
             cls._begin_task_run(task_item, run_key, sess_id, goal, profile)
 
+            if task_item.get("execution_mode") == "smartwatch_bench":
+                try:
+                    try:
+                        from admin_console.services.bench_camera_service import bench_camera_service
+                    except ImportError:
+                        from apps.admin_console.services.bench_camera_service import (
+                            bench_camera_service,
+                        )
+                    await asyncio.to_thread(bench_camera_service.disconnect)
+                except (OSError, RuntimeError) as exc:
+                    logger.debug(f"[QueueWorker] Bench camera release notice: {exc}")
+
             target = cls._task_target(task_item)
             cmd, env = cls._build_worker_invocation(
                 task_item, run_key, sess_id, goal, profile, target
@@ -883,6 +964,8 @@ class TaskQueueService:
                 new_status = await cls._persist_terminal_session_status(
                     sess_id, returncode, manual_stop
                 )
+                if task_item.get("execution_mode") == "smartwatch_bench":
+                    await asyncio.to_thread(cls._finalize_bench_run, str(sess_id), new_status)
                 await cls._recover_or_fail_recording(sess_id)
                 cls._announce_session_end(task_item, sess_id, goal, new_status, manual_stop)
 
@@ -899,6 +982,8 @@ class TaskQueueService:
                     new_status = await cls._persist_terminal_session_status(
                         sess_id, returncode=1, manual_stop=False
                     )
+                    if task_item.get("execution_mode") == "smartwatch_bench":
+                        await asyncio.to_thread(cls._finalize_bench_run, str(sess_id), new_status)
                     cls._announce_session_end(task_item, sess_id, goal or "", new_status, False)
                 except (OSError, RuntimeError, ValueError):
                     logger.exception(
@@ -1100,6 +1185,11 @@ class TaskQueueService:
         conversation_id: str | None,
         verification_level: str | None = None,
         explorer_mode: str | None = None,
+        execution_mode: str = "android",
+        bench_camera_source: str | None = None,
+        bench_calibration_path: str | None = None,
+        bench_laplacian_baseline: float | None = None,
+        bench_profile_id: str | None = None,
     ) -> dict[str, Any]:
         """Reserve a device slot and build one pending queue item for a goal."""
         sess_id = single_session_id if single_session_id else str(uuid.uuid4())
@@ -1124,6 +1214,11 @@ class TaskQueueService:
             "locked_app_package": locked_app_package,
             "app_path": app_path,
             "device_serial": assigned_serial,
+            "execution_mode": execution_mode,
+            "bench_camera_source": bench_camera_source,
+            "bench_calibration_path": bench_calibration_path,
+            "bench_laplacian_baseline": bench_laplacian_baseline,
+            "bench_profile_id": bench_profile_id,
             "adb_endpoint": endpoint.to_dict(),
             "ingress": ingress,
             "conversation_id": conversation_id,
@@ -1148,6 +1243,11 @@ class TaskQueueService:
         conversation_id: str | None = None,
         verification_level: str | None = None,
         explorer_mode: str | None = None,
+        execution_mode: str = "android",
+        bench_camera_source: str | None = None,
+        bench_calibration_path: str | None = None,
+        bench_laplacian_baseline: float | None = None,
+        bench_profile_id: str | None = None,
     ) -> dict[str, Any]:
         """Enqueues one or more goals and wakes up the background worker.
 
@@ -1159,11 +1259,20 @@ class TaskQueueService:
             str(verification_level).strip().lower() or None if verification_level else None
         )
         explorer_mode = str(explorer_mode).strip().lower() or None if explorer_mode else None
+        normalized_mode = (
+            "smartwatch_bench"
+            if str(execution_mode or "").strip().lower()
+            in {"smartwatch_bench", "bench", "vision_bench", "smartwatch"}
+            else "android"
+        )
         cls.ensure_worker_running()
 
         enqueued_tasks = []
         now = time.time()
         endpoint = current_adb_endpoint()
+
+        if normalized_mode == "smartwatch_bench":
+            device_serial = device_serial or "smartwatch-bench"
 
         duplicate_response = cls._find_duplicate_submission(
             goals, session_id, device_serial, endpoint, now
@@ -1171,12 +1280,13 @@ class TaskQueueService:
         if duplicate_response is not None:
             return duplicate_response
 
-        rejection_response = await cls._reject_unavailable_device(device_serial)
-        if rejection_response is not None:
-            return rejection_response
+        if normalized_mode != "smartwatch_bench":
+            rejection_response = await cls._reject_unavailable_device(device_serial)
+            if rejection_response is not None:
+                return rejection_response
 
         single_session_id = session_id if (session_id and len(goals) == 1) else None
-        if not device_serial:
+        if not device_serial and normalized_mode != "smartwatch_bench":
             # Device enumeration may block on ADB.
             from artemis.runtime import device_pool
 
@@ -1201,7 +1311,14 @@ class TaskQueueService:
                 conversation_id,
                 verification_level=verification_level,
                 explorer_mode=explorer_mode,
+                execution_mode=normalized_mode,
+                bench_camera_source=bench_camera_source,
+                bench_calibration_path=bench_calibration_path,
+                bench_laplacian_baseline=bench_laplacian_baseline,
+                bench_profile_id=bench_profile_id,
             )
+            if normalized_mode == "smartwatch_bench":
+                cls._initialize_bench_run(task_item, task_item["session_id"], goal)
             state.queue_items.append(task_item)
             enqueued_tasks.append(task_item)
             cls._broadcast_startup_progress(
@@ -1213,6 +1330,7 @@ class TaskQueueService:
 
         return {
             "status": "queued" if state.is_running else "started",
+            "execution_mode": normalized_mode,
             "tasks": enqueued_tasks,
             "enqueued_count": len(goals),
             "total_queued": len(state.queue_tasks),
@@ -1315,6 +1433,9 @@ class TaskQueueService:
         state.clear_queue()
 
         # 2. Terminate all active owners across all devices
+        for run_key, run in list(state.active_runs.items()):
+            if isinstance(run, dict) and run.get("execution_mode") == "smartwatch_bench":
+                cls._abort_bench_hitl(run_key)
         cls._terminate_all_device_owners()
         cls._kill_all_local_runs()
 
@@ -1588,6 +1709,7 @@ class TaskQueueService:
                 state.active_connections.pop(sid, None)
 
         if stopped_session_id:
+            cls._abort_bench_hitl(stopped_session_id)
             session_repo.update_session_status(str(stopped_session_id), "cancelled", time.time())
             try:
                 is_mcp = bool(owner and owner.ingress == "mcp")

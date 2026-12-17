@@ -29,6 +29,7 @@ import {
   AdbServerConnectionResult,
   AdbServerDevice,
   DeviceInfo,
+  ExecutionMode,
   ProbeResult
 } from '../../core/models/system.model';
 import {
@@ -312,6 +313,54 @@ export class HomeComponent implements OnInit, OnDestroy {
   public taskGoal = signal<string>('');
   public isSubmitting = signal<boolean>(false);
   public errorMessage = signal<string | null>(null);
+  private executionModeTouched = false;
+  public benchCameraSourceLabel = signal<string>('1');
+  public benchActiveProfileName = signal<string>('iOS / iPhone');
+
+  public executionMode = computed<ExecutionMode>(() => this.systemService.executionMode());
+  public isBenchMode = computed<boolean>(() => this.systemService.isBenchMode());
+  public benchCalibrationProbe = computed(() => this.systemService.benchCalibrationProbe());
+  public benchCameraProbe = computed(() => this.systemService.benchCameraProbe());
+
+  public benchActiveProfileLabel = computed<string>(() => {
+    const metaName = this.benchCalibrationProbe()?.metadata?.['display_name'];
+    if (typeof metaName === 'string' && metaName.trim()) {
+      return metaName.trim();
+    }
+    return this.benchActiveProfileName();
+  });
+
+  public taskInputPlaceholder = computed<string>(() => {
+    if (this.isBenchMode()) {
+      return `Descreva a leitura visual ou teste em ${this.benchActiveProfileLabel()}...`;
+    }
+    return 'Describe what you want to achieve on your phone (e.g. Open Gmail and search for latest emails)...';
+  });
+
+  public launcherWarningText = computed<string>(() => {
+    if (this.isBenchMode()) {
+      if (!this.isCredentialsReady()) {
+        return 'Credenciais de modelo IA não configuradas para a Bancada Câmera (Multi-DUT). Clique aqui para abrir o Setup Guide.';
+      }
+      if (this.benchCalibrationProbe()?.status !== 'pass') {
+        return `Calibração da Bancada Câmera (${this.benchActiveProfileLabel()}) ausente ou inválida. Ajuste na aba Bancada / Foco ou rode bench_main.py --calibrate.`;
+      }
+      if (this.benchCameraProbe()?.status !== 'pass') {
+        return `Câmera USB da Bancada Câmera (índice ${this.benchCameraSourceLabel()}) indisponível. Verifique a conexão USB ou libere o dispositivo.`;
+      }
+      return 'Pré-requisitos da Bancada Câmera (Multi-DUT) incompletos. Clique aqui para revisar o Setup Guide.';
+    }
+    if (this.adbProbe()?.summary === 'Device Locked') {
+      return 'Android device is locked. Unlock it and enter the home screen before running a task.';
+    }
+    return 'Prerequisites incomplete: runtime, credentials, or Android device is not ready. Click here to open Setup Guide.';
+  });
+
+  public setExecutionMode(mode: ExecutionMode): void {
+    this.executionModeTouched = true;
+    this.errorMessage.set(null);
+    this.systemService.setExecutionMode(mode, true);
+  }
 
   // Pro Mode Outputter & Structured Output Configuration
   public expectedOutput = signal<string>('');
@@ -423,6 +472,18 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (!this.tuningTouched()) {
           this.verificationIndex.set(vIdx);
           this.explorerIndex.set(eIdx);
+        }
+        if (res?.bench_camera_source) {
+          this.benchCameraSourceLabel.set(String(res.bench_camera_source));
+        }
+        if (res?.bench_active_profile_name) {
+          this.benchActiveProfileName.set(String(res.bench_active_profile_name));
+        }
+        if (
+          !this.executionModeTouched
+          && (res?.bench_calibrated || res?.default_execution_mode === 'smartwatch_bench')
+        ) {
+          this.systemService.setExecutionMode('smartwatch_bench', false);
         }
       },
       // Defaults are a convenience; the built-in ladder defaults already apply.
@@ -1697,7 +1758,8 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.selectedProfile() === 'pro' ? this.enableOutputter() : undefined,
         this.selectedProfile() === 'pro'
           ? { verificationLevel: this.verificationLevel().id, explorerMode: this.explorerMode().id }
-          : undefined
+          : undefined,
+        this.executionMode()
       )
       .subscribe({
         next: () => {

@@ -79,8 +79,25 @@ ENV_RESULTS_OUTPUT_PATH = "RESULTS_OUTPUT_PATH"
 
 # Experimentation & Ablation Studies
 ENV_VISION_ONLY_MODE = "VISION_ONLY_MODE"
+ENV_ARTEMIS_DRIVER_BACKEND = "ARTEMIS_DRIVER_BACKEND"
+ENV_ARTEMIS_ACTUATOR_BACKEND = "ARTEMIS_ACTUATOR_BACKEND"
+ENV_ARTEMIS_BENCH_CAMERA_SOURCE = "ARTEMIS_BENCH_CAMERA_SOURCE"
+ENV_ARTEMIS_BENCH_CALIBRATION_PATH = "ARTEMIS_BENCH_CALIBRATION_PATH"
+ENV_ARTEMIS_BENCH_PROFILE = "ARTEMIS_BENCH_PROFILE"
+ENV_ARTEMIS_BENCH_OBSERVE_ONLY = "ARTEMIS_BENCH_OBSERVE_ONLY"
+ENV_ARTEMIS_BENCH_PREVIEW = "ARTEMIS_BENCH_PREVIEW"
+ENV_ARTEMIS_BENCH_ROBOT_URL = "ARTEMIS_BENCH_ROBOT_URL"
+ENV_ARTEMIS_BENCH_SETTLE_MS = "ARTEMIS_BENCH_SETTLE_MS"
+
 VISION_ONLY_NOTICE = (
     "(Vision-only mode enabled: operate using visual coordinates [0-1000] only.)"
+)
+BENCH_SMARTWATCH_NOTICE = (
+    "(Optical bench vision mode enabled: you are observing a physical device screen "
+    "through a fixed overhead camera with no ADB/Xcode/XML access. Operate purely via "
+    "single-finger physical gestures using normalized visual coordinates [0-1000] relative "
+    "to the rectified screen. If the goal is purely observational, answer directly without "
+    "triggering physical touches.)"
 )
 
 

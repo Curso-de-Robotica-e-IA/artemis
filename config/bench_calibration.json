@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "camera_source": "1",
+  "screen_shape": "rect",
+  "source_quad": [
+    [
+      0.0,
+      0.0
+    ],
+    [
+      539.0,
+      0.0
+    ],
+    [
+      539.0,
+      959.0
+    ],
+    [
+      0.0,
+      959.0
+    ]
+  ],
+  "output_width": 540,
+  "output_height": 960,
+  "rotation_deg": 270,
+  "camera_rotation_deg": 270,
+  "apply_circular_mask": false,
+  "apply_clahe": false,
+  "camera_frame_size": [
+    540,
+    960
+  ],
+  "autofocus": false,
+  "focus_value": 30.0,
+  "exposure": -7.0,
+  "brightness": 128.0,
+  "laplacian_baseline": 536.11,
+  "camera_backend": "auto"
+}

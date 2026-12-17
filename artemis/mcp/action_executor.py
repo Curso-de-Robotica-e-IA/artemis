@@ -200,7 +200,23 @@ class McpActionExecutor:
                     )
                     res = ActionResult.success(raw_name, message)
                 else:
-                    res = await session.call(wire_name, wire_args)
+                    prev_hint = getattr(self.ctx, "pending_action_hint", None)
+                    merged_hint: dict[str, Any] = (
+                        dict(prev_hint) if isinstance(prev_hint, dict) else {}
+                    )
+                    if target_semantics:
+                        merged_hint.update(target_semantics)
+                    try:
+                        self.ctx.pending_action_hint = merged_hint or None
+                    except (AttributeError, TypeError, ValueError):
+                        pass
+                    try:
+                        res = await session.call(wire_name, wire_args)
+                    finally:
+                        try:
+                            self.ctx.pending_action_hint = prev_hint
+                        except (AttributeError, TypeError, ValueError):
+                            pass
                     message = finalize(res) if finalize else res.message
 
                 if res.ok or self._observe_despite_failure(raw_name, res):

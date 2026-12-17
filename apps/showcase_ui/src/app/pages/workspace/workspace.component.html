@@ -16,7 +16,201 @@ limitations under the License.
 
 <div class="workspace-container" [class.is-resizing]="isDragging()">
   <!-- Left Main Panel: Raw Agent Log Stream -->
-  <main class="left-panel glass-panel">
+  <main class="left-panel glass-panel" [class.has-bench-banner]="!!benchHitlState()">
+    <!-- Multi-DUT Camera Bench Human-in-the-Loop Live Card (Compact & Collapsible) -->
+    @if (benchHitlState(); as hitl) {
+      <section
+        class="bench-hitl-banner"
+        [class.is-waiting]="hitl.status === 'waiting_human'"
+        [class.is-collapsed]="isBenchCollapsed()"
+      >
+        @if (isBenchCollapsed()) {
+          <div class="bench-collapsed-bar">
+            <div class="bench-hitl-title-group">
+              <span class="material-symbols-outlined bench-icon">photo_camera</span>
+              <span class="bench-title">Bancada Câmera · Câm {{ hitl.camera_source }}</span>
+              <span class="bench-collapsed-meta">σ² Lap <strong>{{ hitl.laplacian_variance | number:'1.1-1' }}</strong> · Passo {{ hitl.step_number }}</span>
+            </div>
+            <div class="bench-collapsed-actions">
+              <span class="bench-phase-badge" [class.waiting]="hitl.status === 'waiting_human'" [class.done]="hitl.status === 'completed'">
+                {{ benchPhaseLabel() }}
+              </span>
+              <button
+                type="button"
+                class="bench-mini-pill"
+                (click)="openBenchFullscreen()"
+                title="Abrir câmera em tela cheia"
+              >
+                <span class="material-symbols-outlined">open_in_full</span>
+                <span>Tela Cheia</span>
+              </button>
+              <button
+                type="button"
+                class="bench-mini-pill"
+                (click)="toggleBenchCollapsed()"
+                title="Expandir painel da câmera"
+              >
+                <span class="material-symbols-outlined">expand_more</span>
+                <span>Expandir</span>
+              </button>
+            </div>
+          </div>
+        } @else {
+          <div class="bench-hitl-preview">
+            <div
+              class="bench-roi-stage"
+              [class.is-zoomed]="benchZoomLevel() > 1"
+              [class.is-panning]="isBenchPanning()"
+              (pointerdown)="onBenchStagePointerDown($event)"
+              (pointermove)="onBenchStagePointerMove($event)"
+              (pointerup)="onBenchStagePointerUp($event)"
+              (pointercancel)="onBenchStagePointerUp($event)"
+              (dblclick)="openBenchFullscreen()"
+              title="Duplo clique para abrir em tela cheia"
+            >
+              @if (benchFrameUrl(); as frameUrl) {
+                <img
+                  [src]="frameUrl"
+                  alt="ROI da Bancada ao vivo"
+                  class="bench-roi-img"
+                  [style.transform]="benchPreviewTransform()"
+                  draggable="false"
+                />
+              } @else {
+                <div class="bench-roi-placeholder">
+                  <span class="material-symbols-outlined">photo_camera</span>
+                  <span>Aguardando frame (câm {{ hitl.camera_source }})...</span>
+                </div>
+              }
+              <button
+                type="button"
+                class="bench-stage-expand-btn"
+                (click)="openBenchFullscreen(); $event.stopPropagation()"
+                title="Expandir câmera em tela cheia"
+              >
+                <span class="material-symbols-outlined">open_in_full</span>
+              </button>
+            </div>
+
+            <div class="bench-preview-footer-row">
+              <div class="bench-zoom-group" role="group" aria-label="Zoom do preview da bancada">
+                @for (z of benchZoomOptions; track z.value) {
+                  <button
+                    type="button"
+                    class="bench-mini-pill"
+                    [class.active]="benchZoomLevel() === z.value"
+                    (click)="setBenchZoom(z.value)"
+                  >
+                    {{ z.value === 1 ? 'Fit' : z.label }}
+                  </button>
+                }
+              </div>
+              <div class="bench-sharpness-chip">
+                <span>σ² <strong>{{ hitl.laplacian_variance | number:'1.0-0' }}</strong></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="bench-hitl-details">
+            <div class="bench-hitl-header">
+              <div class="bench-hitl-title-group">
+                <span class="material-symbols-outlined bench-icon">photo_camera</span>
+                <span class="bench-title">Bancada Câmera (Multi-DUT · Câm {{ hitl.camera_source }})</span>
+              </div>
+              <div class="bench-header-right">
+                <span class="bench-phase-badge" [class.waiting]="hitl.status === 'waiting_human'" [class.done]="hitl.status === 'completed'">
+                  {{ benchPhaseLabel() }}
+                </span>
+                <button
+                  type="button"
+                  class="bench-mini-pill"
+                  (click)="openBenchFullscreen()"
+                  title="Expandir visualização da bancada em tela cheia"
+                >
+                  <span class="material-symbols-outlined">open_in_full</span>
+                  <span>Tela Cheia</span>
+                </button>
+                <button
+                  type="button"
+                  class="bench-mini-pill"
+                  (click)="toggleBenchCollapsed()"
+                  title="Recolher câmera para dar mais espaço ao retorno do Artemis"
+                >
+                  <span class="material-symbols-outlined">expand_less</span>
+                  <span>Recolher</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="bench-instruction-box" [class.waiting]="!!hitl.pending_action">
+              <div class="instruction-primary">
+                {{ hitl.pending_action?.instruction_pt || hitl.current_instruction }}
+              </div>
+              @if (hitl.pending_action?.target_description) {
+                <div class="instruction-meta">
+                  <strong>Alvo:</strong> {{ hitl.pending_action?.target_description }}
+                </div>
+              }
+              @if (hitl.pending_action?.rationale) {
+                <div class="instruction-meta">
+                  <strong>Motivo:</strong> {{ hitl.pending_action?.rationale }}
+                </div>
+              }
+            </div>
+
+            <div class="bench-hitl-footer">
+              <div class="bench-metrics-strip">
+                <span>Passo {{ hitl.step_number }}</span>
+                @if (hitl.laplacian_baseline) {
+                  <span>· Base Lap {{ hitl.laplacian_baseline | number:'1.0-0' }}</span>
+                }
+                @if (hitl.metrics_summary?.avg_system_latency_s !== null && hitl.metrics_summary?.avg_system_latency_s !== undefined) {
+                  <span>· Sis {{ hitl.metrics_summary?.avg_system_latency_s }}s</span>
+                }
+                @if (hitl.metrics_summary?.avg_human_latency_s !== null && hitl.metrics_summary?.avg_human_latency_s !== undefined) {
+                  <span>· Hum {{ hitl.metrics_summary?.avg_human_latency_s }}s</span>
+                }
+              </div>
+
+              @if (hitl.pending_action) {
+                <div class="bench-hitl-actions">
+                  <button
+                    type="button"
+                    class="btn-bench-confirm"
+                    [disabled]="isConfirmingBenchStep()"
+                    (click)="confirmBenchAction('confirm')"
+                  >
+                    <span class="material-symbols-outlined">check_circle</span>
+                    <span>{{ isConfirmingBenchStep() ? 'Confirmando...' : 'Confirmar Toque / Próximo Passo' }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-bench-secondary"
+                    [disabled]="isConfirmingBenchStep()"
+                    (click)="confirmBenchAction('skip')"
+                    title="Pular esta ação física"
+                  >
+                    Pular
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-bench-danger"
+                    [disabled]="isConfirmingBenchStep()"
+                    (click)="confirmBenchAction('abort')"
+                    title="Cancelar execução da bancada"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              } @else if (benchActionFeedback()) {
+                <span class="bench-feedback-msg">{{ benchActionFeedback() }}</span>
+              }
+            </div>
+          </div>
+        }
+      </section>
+    }
+
     <app-agent-stream></app-agent-stream>
 
     <!-- Bottom Floating Command Bar Dock -->
@@ -198,4 +392,73 @@ limitations under the License.
 
   <!-- Floating Video Replay Player Modal / Window -->
   <app-floating-video-player></app-floating-video-player>
+
+  <!-- Smartwatch Bench Fullscreen Modal (~90% viewport, Esc to close) -->
+  @if (isBenchFullscreenOpen() && benchHitlState(); as hitl) {
+    <div class="bench-fs-backdrop" (click)="closeBenchFullscreen()">
+      <div class="bench-fs-modal" (click)="$event.stopPropagation()">
+        <div class="bench-fs-header">
+          <div class="bench-fs-title">
+            <span class="material-symbols-outlined">photo_camera</span>
+            <span>Bancada Câmera (Multi-DUT) — Câmera {{ hitl.camera_source }} · Passo {{ hitl.step_number }} · σ² Lap: {{ hitl.laplacian_variance | number:'1.1-1' }}</span>
+          </div>
+          <div class="bench-fs-controls">
+            @for (z of benchZoomOptions; track z.value) {
+              <button
+                type="button"
+                class="bench-mini-pill"
+                [class.active]="benchZoomLevel() === z.value"
+                (click)="setBenchZoom(z.value)"
+              >
+                {{ z.label }}
+              </button>
+            }
+            <button type="button" class="bench-fs-close" (click)="closeBenchFullscreen()">
+              <span class="material-symbols-outlined">close</span>
+              <span>Fechar (Esc)</span>
+            </button>
+          </div>
+        </div>
+
+        <div
+          class="bench-fs-stage"
+          [class.is-zoomed]="benchZoomLevel() > 1"
+          [class.is-panning]="isBenchPanning()"
+          (pointerdown)="onBenchStagePointerDown($event)"
+          (pointermove)="onBenchStagePointerMove($event)"
+          (pointerup)="onBenchStagePointerUp($event)"
+          (pointercancel)="onBenchStagePointerUp($event)"
+        >
+          @if (benchFrameUrl(); as frameUrl) {
+            <img
+              [src]="frameUrl"
+              alt="ROI da bancada em tela cheia"
+              [style.transform]="benchPreviewTransform()"
+              draggable="false"
+            />
+          }
+        </div>
+
+        <div class="bench-fs-footer">
+          <div class="bench-fs-instruction">
+            {{ hitl.pending_action?.instruction_pt || hitl.current_instruction }}
+          </div>
+          @if (hitl.pending_action) {
+            <div class="bench-fs-actions">
+              <button
+                type="button"
+                class="btn-bench-confirm"
+                [disabled]="isConfirmingBenchStep()"
+                (click)="confirmBenchAction('confirm')"
+              >
+                <span class="material-symbols-outlined">check_circle</span>
+                <span>{{ isConfirmingBenchStep() ? 'Confirmando...' : 'Confirmar Toque / Próximo Passo' }}</span>
+              </button>
+              <button type="button" class="btn-bench-secondary" [disabled]="isConfirmingBenchStep()" (click)="confirmBenchAction('skip')">Pular</button>
+            </div>
+          }
+        </div>
+      </div>
+    </div>
+  }
 </div>

@@ -141,13 +141,15 @@ class AgentBase:
         retry_wait_seconds: int = 5,
     ):
 
-        from artemis.config.settings import is_non_invasive_mode
+        from artemis.config.settings import is_bench_vision_mode, is_non_invasive_mode
 
+        bench_mode = is_bench_vision_mode()
         non_invasive = is_non_invasive_mode()
-        adb_available = bool(which("adb"))
+        adb_available = False if bench_mode else bool(which("adb"))
 
         if (
-            not non_invasive
+            not bench_mode
+            and not non_invasive
             and os.environ.get("ARTEMIS_CLOUD_MODE") != "1"
             and not adb_available
         ):
@@ -159,7 +161,14 @@ class AgentBase:
 
         # Get first available device ID
         has_local_adb_device = False
-        if os.environ.get("ARTEMIS_CLOUD_MODE") == "1":
+        if bench_mode:
+            device_id = (
+                self._config.device_id
+                or os.environ.get("ARTEMIS_DEVICE_ID")
+                or "smartwatch-bench"
+            )
+            platform = DevicePlatform.SMARTWATCH_BENCH
+        elif os.environ.get("ARTEMIS_CLOUD_MODE") == "1":
             device_id = os.environ.get("ADB_DEVICE_SERIAL", "cloud_device")
             platform = DevicePlatform.ANDROID
         elif not self._config.device_id or not self._config.device_platform:
@@ -189,9 +198,14 @@ class AgentBase:
 
         # Initialize clients
         publish_startup_progress(
-            "device_check", "Checking the Android device", session_id=self._session_id
+            "device_check",
+            "Checking smartwatch bench camera" if bench_mode else "Checking the Android device",
+            session_id=self._session_id,
         )
-        if os.environ.get("ARTEMIS_CLOUD_MODE") != "1":
+        if bench_mode:
+            self._adb_client = None
+            self._ui_adb_client = None
+        elif os.environ.get("ARTEMIS_CLOUD_MODE") != "1":
             if non_invasive:
                 # Non-invasive / vision-only mode: never attach Accessibility Helper
                 # or UIAutomator2. Keep ADB client only if a local ADB device is
@@ -247,7 +261,10 @@ class AgentBase:
         On the physical robot this initial call can take 3+ minutes, so ARTEMIS
         awaits its completion here before allowing any task execution.
         """
-        backend = str(getattr(settings, "ARTEMIS_ACTUATOR_BACKEND", "adb")).strip().lower()
+        backend = str(
+            os.environ.get("ARTEMIS_ACTUATOR_BACKEND")
+            or getattr(settings, "ARTEMIS_ACTUATOR_BACKEND", "adb")
+        ).strip().lower()
         if backend != "http":
             return
 
@@ -1176,6 +1193,32 @@ class AgentBase:
                 device_id=device_id,
                 device_width=width,
                 device_height=height,
+            )
+
+        from artemis.config.settings import is_bench_vision_mode
+
+        if platform == DevicePlatform.SMARTWATCH_BENCH or is_bench_vision_mode():
+            device_width, device_height = 480, 480
+            cal_path = Path(
+                os.environ.get("ARTEMIS_BENCH_CALIBRATION_PATH")
+                or getattr(settings, "ARTEMIS_BENCH_CALIBRATION_PATH", "config/bench_calibration.json")
+            )
+            if cal_path.exists():
+                try:
+                    from artemis.vision_bench.calibration import BenchCalibration
+
+                    cal = BenchCalibration.load(cal_path)
+                    device_width, device_height = cal.output_width, cal.output_height
+                except (OSError, ValueError) as exc:
+                    logger.warning(f"Could not read bench calibration dimensions from {cal_path}: {exc}")
+            from artemis.platform import platform as pal_platform
+
+            return DeviceContext(
+                host_platform=pal_platform.os_type.name,
+                mobile_platform=DevicePlatform.SMARTWATCH_BENCH,
+                device_id=device_id,
+                device_width=device_width,
+                device_height=device_height,
             )
 
         # Query dimensions without starting UIAutomator or acquiring an awake

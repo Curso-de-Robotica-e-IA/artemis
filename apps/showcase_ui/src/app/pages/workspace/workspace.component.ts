@@ -16,16 +16,20 @@
 
 import { Component, ChangeDetectionStrategy, NgZone, DestroyRef, inject, computed, signal, ViewChild, ElementRef, OnInit } from '@angular/core';
 
+import { DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AgentStreamComponent } from '../../components/agent-stream/agent-stream.component';
 import { ChatInterfaceComponent } from '../../components/chat-interface/chat-interface.component';
 import { FloatingVideoPlayerComponent } from '../../components/floating-video-player/floating-video-player.component';
 import { AgentService } from '../../services/agent.service';
+import { SystemService } from '../../services/system.service';
+import { BenchHitlState } from '../../core/models/system.model';
 
 @Component({
   selector: 'app-workspace',
   standalone: true,
   imports: [
+    DecimalPipe,
     FormsModule,
     AgentStreamComponent,
     ChatInterfaceComponent,
@@ -37,8 +41,70 @@ import { AgentService } from '../../services/agent.service';
 })
 export class WorkspaceComponent implements OnInit {
   public agentService = inject(AgentService);
+  public systemService = inject(SystemService);
   private zone = inject(NgZone);
   private destroyRef = inject(DestroyRef);
+
+  // Smartwatch Bench HITL live preview, zoom, pan & fullscreen state
+  public benchHitlState = computed<BenchHitlState | null>(() => this.agentService.currentBenchHitl());
+  public benchFrameTick = signal<number>(0);
+  public isConfirmingBenchStep = signal<boolean>(false);
+  public benchActionFeedback = signal<string | null>(null);
+  public readonly benchZoomOptions: ReadonlyArray<{ value: 1 | 1.5 | 2 | 3; label: string }> = [
+    { value: 1, label: 'Ajustar (Fit)' },
+    { value: 1.5, label: '1.5x' },
+    { value: 2, label: '2x' },
+    { value: 3, label: '3x' },
+  ];
+  public benchZoomLevel = signal<1 | 1.5 | 2 | 3>(1);
+  public benchPanX = signal<number>(0);
+  public benchPanY = signal<number>(0);
+  public isBenchPanning = signal<boolean>(false);
+  public isBenchFullscreenOpen = signal<boolean>(false);
+  public isBenchCollapsed = signal<boolean>(false);
+
+  public toggleBenchCollapsed(): void {
+    this.isBenchCollapsed.update((v) => !v);
+  }
+  private benchPanStartX = 0;
+  private benchPanStartY = 0;
+  private benchPanOriginX = 0;
+  private benchPanOriginY = 0;
+  private benchPollTimer: ReturnType<typeof setInterval> | null = null;
+
+  public benchPreviewTransform = computed<string>(() => {
+    const z = this.benchZoomLevel();
+    if (z <= 1) return 'translate(0px, 0px) scale(1)';
+    return `translate(${this.benchPanX()}px, ${this.benchPanY()}px) scale(${z})`;
+  });
+
+  public benchFrameUrl = computed<string | null>(() => {
+    const hitl = this.benchHitlState();
+    if (!hitl || !hitl.session_id || !hitl.has_frame) {
+      return null;
+    }
+    const tick = this.benchFrameTick();
+    return `/api/bench/runs/${encodeURIComponent(hitl.session_id)}/frame?overlay=true&seq=${hitl.frame_seq}&t=${tick}`;
+  });
+
+  public benchPhaseLabel = computed<string>(() => {
+    const hitl = this.benchHitlState();
+    if (!hitl) return '';
+    switch (hitl.phase || hitl.status) {
+      case 'waiting_human':
+        return 'Aguardando Toque Humano';
+      case 'observing':
+        return 'Observando Tela';
+      case 'completed':
+        return 'Concluído';
+      case 'cancelled':
+        return 'Cancelado';
+      case 'failed':
+        return 'Falhou';
+      default:
+        return 'Em Execução';
+    }
+  });
 
   // Default right panel width to 1/3 of the screen (or 450px as fallback)
   public rightPanelWidth = signal<number>(
@@ -75,9 +141,20 @@ export class WorkspaceComponent implements OnInit {
     // ordinary typing never schedules an extra change-detection pass.
     this.zone.runOutsideAngular(() => {
       window.addEventListener('keydown', this.onGlobalKeyDown);
+      this.benchPollTimer = setInterval(() => {
+        const hitl = this.benchHitlState();
+        if (hitl && (hitl.status === 'running' || hitl.status === 'waiting_human')) {
+          this.agentService.fetchBenchRunState(hitl.session_id);
+          this.benchFrameTick.update((v) => v + 1);
+        }
+      }, 1000);
     });
     this.destroyRef.onDestroy(() => {
       window.removeEventListener('keydown', this.onGlobalKeyDown);
+      if (this.benchPollTimer !== null) {
+        clearInterval(this.benchPollTimer);
+        this.benchPollTimer = null;
+      }
       this.detachDragListeners();
     });
   }
@@ -199,11 +276,65 @@ export class WorkspaceComponent implements OnInit {
    * Global keyboard shortcut (⌘K or Ctrl+K) to focus input bar from anywhere
    */
   private onGlobalKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape' && this.isBenchFullscreenOpen()) {
+      this.zone.run(() => this.closeBenchFullscreen());
+      return;
+    }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
       this.focusInput();
     }
   };
+
+  public setBenchZoom(level: 1 | 1.5 | 2 | 3): void {
+    this.benchZoomLevel.set(level);
+    if (level <= 1) {
+      this.benchPanX.set(0);
+      this.benchPanY.set(0);
+    }
+  }
+
+  public resetBenchZoom(): void {
+    this.benchZoomLevel.set(1);
+    this.benchPanX.set(0);
+    this.benchPanY.set(0);
+    this.isBenchPanning.set(false);
+  }
+
+  public onBenchStagePointerDown(event: PointerEvent): void {
+    if (this.benchZoomLevel() <= 1) return;
+    event.preventDefault();
+    this.isBenchPanning.set(true);
+    this.benchPanStartX = event.clientX;
+    this.benchPanStartY = event.clientY;
+    this.benchPanOriginX = this.benchPanX();
+    this.benchPanOriginY = this.benchPanY();
+    (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
+  }
+
+  public onBenchStagePointerMove(event: PointerEvent): void {
+    if (!this.isBenchPanning()) return;
+    const dx = event.clientX - this.benchPanStartX;
+    const dy = event.clientY - this.benchPanStartY;
+    const limit = 380 * this.benchZoomLevel();
+    this.benchPanX.set(Math.max(-limit, Math.min(limit, this.benchPanOriginX + dx)));
+    this.benchPanY.set(Math.max(-limit, Math.min(limit, this.benchPanOriginY + dy)));
+  }
+
+  public onBenchStagePointerUp(event: PointerEvent): void {
+    if (!this.isBenchPanning()) return;
+    this.isBenchPanning.set(false);
+    (event.currentTarget as HTMLElement | null)?.releasePointerCapture?.(event.pointerId);
+  }
+
+  public openBenchFullscreen(): void {
+    this.isBenchFullscreenOpen.set(true);
+  }
+
+  public closeBenchFullscreen(): void {
+    this.isBenchFullscreenOpen.set(false);
+    this.isBenchPanning.set(false);
+  }
 
   /**
    * Handle enter key in floating dock textarea
@@ -232,7 +363,16 @@ export class WorkspaceComponent implements OnInit {
     }
     this.isInputFocused.set(false);
 
-    this.agentService.runTask(goal, this.selectedProfile()).subscribe({
+    this.agentService
+      .runTask(
+        goal,
+        this.selectedProfile(),
+        undefined,
+        undefined,
+        undefined,
+        this.systemService.executionMode()
+      )
+      .subscribe({
       next: (res) => {
         this.taskInput = '';
         if (this.dockInputRef?.nativeElement) {
@@ -248,6 +388,39 @@ export class WorkspaceComponent implements OnInit {
         setTimeout(() => {
           this.errorMessage.set(null);
         }, 5000);
+      }
+    });
+  }
+
+  /**
+   * Confirm, skip, or abort a pending Human-in-the-Loop physical action on the smartwatch bench.
+   */
+  public confirmBenchAction(decision: 'confirm' | 'skip' | 'abort' = 'confirm'): void {
+    const hitl = this.benchHitlState();
+    if (!hitl || !hitl.session_id || this.isConfirmingBenchStep()) {
+      return;
+    }
+    this.isConfirmingBenchStep.set(true);
+    this.benchActionFeedback.set(null);
+    const actionId = hitl.pending_action?.action_id || null;
+    this.agentService.confirmBenchStep(hitl.session_id, decision, actionId).subscribe({
+      next: () => {
+        this.isConfirmingBenchStep.set(false);
+        this.benchFrameTick.update((v) => v + 1);
+        this.benchActionFeedback.set(
+          decision === 'confirm'
+            ? 'Toque confirmado! Avançando para o próximo passo...'
+            : decision === 'skip'
+              ? 'Ação pulada.'
+              : 'Execução cancelada pelo operador.'
+        );
+        setTimeout(() => this.benchActionFeedback.set(null), 3000);
+      },
+      error: (err) => {
+        this.isConfirmingBenchStep.set(false);
+        this.errorMessage.set(
+          err?.error?.detail || 'Não foi possível confirmar o passo da Bancada Smartwatch.'
+        );
       }
     });
   }

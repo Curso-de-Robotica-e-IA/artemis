@@ -19,6 +19,7 @@ import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
 
 import { Session, ModelInfo, TaskQueueItem, AgentStatusResponse, SessionUsage } from '../core/models/session.model';
+import { BenchHitlState, ExecutionMode } from '../core/models/system.model';
 import { ProTuningDefaults, ProTuningOptions } from '../core/models/pro-tuning.model';
 import { StepItemData, StepReplayFrame, LLMStreamResetEventData, StreamResetNotice, DEFAULT_STREAM_RESET_MESSAGE, PersistedCheckerStream, StreamSegment } from '../core/models/stream.model';
 import { extractStepReplayFrames } from '../utils/action-formatter.util';
@@ -212,6 +213,19 @@ export class AgentService {
   public userPinnedSessionId = signal<string | null>(null); // Pinned session if user explicitly selected a non-running task
   public startupProgressBySession = signal<Record<string, StartupProgressEvent[]>>({});
   private pendingStartupProgress = signal<StartupProgressEvent[]>([]);
+  public benchHitlBySession = signal<Record<string, BenchHitlState>>({});
+  public currentBenchHitl = computed<BenchHitlState | null>(() => {
+    const curId = this.currentSessionId();
+    const map = this.benchHitlBySession();
+    if (curId && map[curId]) {
+      return map[curId];
+    }
+    const runId = this.runningSessionId();
+    if (runId && map[runId] && (!curId || curId === runId)) {
+      return map[runId];
+    }
+    return null;
+  });
 
   public currentStartupProgress = computed(() => {
     const sessionId = this.currentSessionId();
@@ -420,7 +434,8 @@ export class AgentService {
     profile: string = 'flash',
     expectedOutput?: string,
     enableOutputter?: boolean,
-    proTuning?: ProTuningOptions
+    proTuning?: ProTuningOptions,
+    executionMode?: ExecutionMode
   ): Observable<any> {
     return new Observable((obs) => {
       const submittedEvent: StartupProgressEvent = {
@@ -430,6 +445,9 @@ export class AgentService {
       };
       this.pendingStartupProgress.set([submittedEvent]);
       const payload: any = { goal, profile };
+      if (executionMode === 'smartwatch_bench') {
+        payload.execution_mode = 'smartwatch_bench';
+      }
       if (expectedOutput && expectedOutput.trim()) {
         payload.expected_output = expectedOutput.trim();
       }
@@ -453,6 +471,9 @@ export class AgentService {
                 newSessionId
               );
               this.pendingStartupProgress.set([]);
+              if (executionMode === 'smartwatch_bench') {
+                this.fetchBenchRunState(newSessionId);
+              }
               const isCurrentlyRunning =
                 this.agentStatus() === 'running' ||
                 this.sessions().some((s) => s.status === 'running');
@@ -475,6 +496,62 @@ export class AgentService {
           obs.error(err);
         }
       });
+    });
+  }
+
+  /**
+   * Fetch Human-in-the-Loop state for a smartwatch_bench session (no-op for Android sessions).
+   */
+  public fetchBenchRunState(sessionId: string): void {
+    if (!sessionId) return;
+    this.http.get<BenchHitlState>(`/api/bench/runs/${encodeURIComponent(sessionId)}/state`).subscribe({
+      next: (benchState) => {
+        if (benchState?.session_id) {
+          this.benchHitlBySession.update((prev) => ({
+            ...prev,
+            [benchState.session_id]: benchState
+          }));
+        }
+      },
+      error: () => {
+        // 404 is expected for non-bench Android sessions.
+      }
+    });
+  }
+
+  /**
+   * Submit operator confirmation ('confirm' | 'skip' | 'abort') for a pending smartwatch bench step.
+   */
+  public confirmBenchStep(
+    sessionId: string,
+    decision: 'confirm' | 'skip' | 'abort' = 'confirm',
+    actionId?: string | null,
+    note?: string | null
+  ): Observable<any> {
+    const body: Record<string, any> = { decision };
+    if (actionId) {
+      body['action_id'] = actionId;
+    }
+    if (note) {
+      body['note'] = note;
+    }
+    return new Observable((obs) => {
+      this.http
+        .post<any>(`/api/bench/runs/${encodeURIComponent(sessionId)}/confirm`, body)
+        .subscribe({
+          next: (res) => {
+            if (res?.state?.session_id) {
+              this.benchHitlBySession.update((prev) => ({
+                ...prev,
+                [res.state.session_id]: res.state
+              }));
+            }
+            this.fetchBenchRunState(sessionId);
+            obs.next(res);
+            obs.complete();
+          },
+          error: (err) => obs.error(err)
+        });
     });
   }
 
@@ -743,6 +820,7 @@ export class AgentService {
     this.pausedError.set(null);
     this.fetchNotes(sessionId);
     this.fetchChecks(sessionId);
+    this.fetchBenchRunState(sessionId);
 
     // If video window is currently open, dynamically sync/refresh video for new session
     if (this.isVideoWindowOpen()) {
@@ -798,7 +876,8 @@ export class AgentService {
       'session_ended',
       'recording_ready',
       'recording_failed',
-      'checker_event'
+      'checker_event',
+      'bench_hitl_updated'
     ];
 
     eventTypes.forEach((eventType) => {
@@ -831,6 +910,16 @@ export class AgentService {
                   parsedData?.error || 'Recording finalization failed.'
                 );
               }
+            }
+            return;
+          }
+
+          if (eventType === 'bench_hitl_updated') {
+            if (parsedData?.session_id) {
+              this.benchHitlBySession.update((prev) => ({
+                ...prev,
+                [String(parsedData.session_id)]: parsedData as BenchHitlState
+              }));
             }
             return;
           }
@@ -1515,6 +1604,12 @@ export class AgentService {
           this.runningGoal.set(data.goal || null);
           if (data.model_info) {
             this.activeModel.set(data.model_info);
+          }
+          if (data.bench_hitl && data.bench_hitl.session_id) {
+            this.benchHitlBySession.update((prev) => ({
+              ...prev,
+              [String(data.bench_hitl.session_id)]: data.bench_hitl as BenchHitlState
+            }));
           }
           this.isPaused.set(data.status === 'paused');
 

@@ -99,8 +99,25 @@ class SelectDeviceRequest(BaseModel):
 
 
 @router.get("/readiness", response_model=SystemReadinessReport)
-async def get_system_readiness(force: bool = False) -> SystemReadinessReport:
-    """Execute all diagnostic probes and return a comprehensive system readiness report."""
+async def get_system_readiness(
+    force: bool = False,
+    mode: str | None = None,
+    target: str | None = None,
+) -> SystemReadinessReport:
+    """Execute diagnostic probes for Android ADB (default) or Smartwatch Bench (`smartwatch_bench`)."""
+    try:
+        from admin_console.services.bench_readiness_service import (
+            build_smartwatch_bench_readiness_report,
+            normalize_execution_mode,
+        )
+    except ImportError:
+        from apps.admin_console.services.bench_readiness_service import (
+            build_smartwatch_bench_readiness_report,
+            normalize_execution_mode,
+        )
+
+    if normalize_execution_mode(mode=mode, target=target) == "smartwatch_bench":
+        return await build_smartwatch_bench_readiness_report(force_refresh=force)
     return await readiness_engine.run_all(force_refresh=force)
 
 

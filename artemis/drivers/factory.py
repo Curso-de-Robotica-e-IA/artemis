@@ -19,10 +19,12 @@ from typing import TYPE_CHECKING
 
 from adbutils import AdbClient
 
-from artemis.config import settings
+from artemis.config import is_bench_vision_mode, settings
 from artemis.drivers.android.adb_driver import AndroidAdbDriver
 from artemis.drivers.base import BaseDeviceDriver
+from artemis.drivers.bench.camera_driver import BenchCameraDriver
 from artemis.drivers.mock.mock_driver import MockDeviceDriver
+from third_party.mobile_use.context import DevicePlatform
 from third_party.mobile_use.utils.logger import get_logger
 
 if TYPE_CHECKING:
@@ -55,6 +57,32 @@ def create_driver(ctx: "ArtemisContext") -> BaseDeviceDriver:
             device_id=ctx.device.device_id if ctx.device else "mock-device",
             width=ctx.device.device_width if ctx.device else 1080,
             height=ctx.device.device_height if ctx.device else 2400,
+        )
+
+    # 2.5. Multi-DUT optical bench camera mode (100% ADB-free)
+    if (
+        getattr(ctx.device, "mobile_platform", None) == DevicePlatform.SMARTWATCH_BENCH
+        or is_bench_vision_mode()
+    ):
+        camera_source = (
+            os.environ.get("ARTEMIS_BENCH_CAMERA_SOURCE")
+            or getattr(settings, "ARTEMIS_BENCH_CAMERA_SOURCE", None)
+        )
+        env_cal_path = os.environ.get("ARTEMIS_BENCH_CALIBRATION_PATH")
+        profile_id = os.environ.get("ARTEMIS_BENCH_PROFILE") or None
+        settle_ms_raw = os.environ.get("ARTEMIS_BENCH_SETTLE_MS") or getattr(
+            settings, "ARTEMIS_BENCH_SETTLE_MS", 250
+        )
+        try:
+            settle_s = max(0.0, float(settle_ms_raw) / 1000.0)
+        except (TypeError, ValueError):
+            settle_s = 0.25
+        return BenchCameraDriver(
+            device_id=ctx.device.device_id if ctx.device else "smartwatch-bench",
+            camera_source=camera_source,
+            calibration_path=env_cal_path,
+            profile_id=profile_id,
+            settle_delay_s=settle_s,
         )
 
     # 3. Default Android ADB driver

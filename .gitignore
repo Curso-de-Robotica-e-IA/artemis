@@ -86,6 +86,9 @@ desktop.ini
 
 # Artemis Runtime & Telemetry
 traces/
+logs/bench_runs/
+step_*_before_vlm.jpg
+step_*_after_vlm.jpg
 scratch/
 .artemis_paused
 .artemis_server.json

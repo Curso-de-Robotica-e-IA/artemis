@@ -66,10 +66,12 @@ from artemis.agents.validator.tool_declarations import (
     prune_intermediate_screenshots,
 )
 from artemis.config import (
+    BENCH_SMARTWATCH_NOTICE,
     MemoryRuntimeConfig,
     MemoryTranscriptConfig,
     StepSummarizerConfig,
     VISION_ONLY_NOTICE,
+    is_bench_vision_mode,
     is_vision_only_mode,
     load_agent_config,
     settings,
@@ -400,7 +402,20 @@ class FlashRunner:
             )
         vision_only = bool(getattr(settings, "VISION_ONLY_MODE", False)) or is_vision_only_mode()
         if vision_only:
-            blocks.append({"type": "text", "text": VISION_ONLY_NOTICE})
+            if is_bench_vision_mode():
+                try:
+                    from artemis.vision_bench.profiles import (
+                        BenchProfileManager,
+                        build_bench_vision_notice,
+                    )
+
+                    cal, _, _ = BenchProfileManager().resolve_calibration()
+                    notice = build_bench_vision_notice(cal)
+                except (OSError, ValueError):
+                    notice = BENCH_SMARTWATCH_NOTICE
+            else:
+                notice = VISION_ONLY_NOTICE
+            blocks.append({"type": "text", "text": notice})
         else:
             ui_text = xml_list
             if not ui_text and state is not None:
@@ -891,9 +906,24 @@ class FlashRunner:
         # extension tools, so extension steps are recorded like actions.
         action_names = self.executor.action_tool_names
         try:
-            exec_result = await self.executor.execute(
-                name, args, tc_id, state, index_elements=index_elements
-            )
+            prev_hint = getattr(self.ctx, "pending_action_hint", None)
+            if name in action_names:
+                try:
+                    self.ctx.pending_action_hint = {
+                        "rationale": raw_text,
+                        "step_number": action_sequence + 1,
+                    }
+                except (AttributeError, TypeError, ValueError):
+                    pass
+            try:
+                exec_result = await self.executor.execute(
+                    name, args, tc_id, state, index_elements=index_elements
+                )
+            finally:
+                try:
+                    self.ctx.pending_action_hint = prev_hint
+                except (AttributeError, TypeError, ValueError):
+                    pass
 
             post_img_bytes = await self._capture_post_screenshot(
                 exec_result, name, action_names, state
