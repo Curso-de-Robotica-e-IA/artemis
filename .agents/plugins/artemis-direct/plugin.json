@@ -1,0 +1,11 @@
+{
+  "name": "artemis-direct",
+  "displayName": "Artemis Direct",
+  "description": "Direct Android device control, screen observation, and native Artemis trace recording/inspection in one MCP plugin.",
+  "version": "0.2.0",
+  "suggestedPrompts": [
+    "Start a trace and run a direct UI test on the connected Android device",
+    "Observe the current Android screen and list interactive elements",
+    "Inspect steps, overlays, or recent traces recorded by Artemis Direct"
+  ]
+}
