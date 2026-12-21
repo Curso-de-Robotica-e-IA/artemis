@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+import json
 import random
 import threading
 import time
@@ -80,6 +81,33 @@ _AUTH_MARKERS = ("unauthorized", "forbidden", "api key", "credential")
 # "deadline exceeded"/"deadline_exceeded" cover google-genai SDK timeouts that
 # surface without an HTTP status code attached.
 _TIMEOUT_MARKERS = ("timed out", "timeout", "deadline exceeded", "deadline_exceeded")
+# Output-parsing failures from structured-output adapters (jiter.from_json in
+# OpenAI streaming, langchain_openai's _oai_structured_outputs_parser, etc.).
+# Retrying the same request or pausing for manual resume cannot fix them.
+_PARSE_ERROR_MARKERS = (
+    "expected value at line ",
+    "eof while parsing a value",
+    "expected ident at line ",
+    "expected key must be a string",
+    "trailing characters at line ",
+    "invalid number at line ",
+    "invalid escape at line ",
+    "structured output response does not have a 'parsed' field",
+)
+
+
+def is_json_parse_error(error: BaseException | None) -> bool:
+    """Return True when ``error`` represents a JSON or schema parse failure."""
+    if error is None:
+        return False
+    if isinstance(error, json.JSONDecodeError):
+        return True
+    if type(error).__name__ in {"ValidationError", "StructuredOutputError"}:
+        return True
+    if isinstance(error, ValueError):
+        message = str(error).lower()
+        return any(marker in message for marker in _PARSE_ERROR_MARKERS)
+    return False
 
 
 def classify_failure(error: BaseException) -> Failure:
@@ -102,9 +130,9 @@ def classify_failure(error: BaseException) -> Failure:
         # Not retryable against the same endpoint, but a fallback endpoint may
         # use a different (working) credential.
         return Failure(FailureCategory.AUTHENTICATION, False, True)
-    if code in {400, 404, 413, 415, 422}:
-        # Programmer/request errors: retrying is useless and falling back only
-        # hides the bug inside a different model's output.
+    if code in {400, 404, 413, 415, 422} or is_json_parse_error(error):
+        # Programmer/request or deterministic parse errors: retrying is useless
+        # and pausing for resume would hang the task.
         return Failure(FailureCategory.BAD_REQUEST, False, False)
     return Failure(FailureCategory.UNKNOWN, True, True)
 

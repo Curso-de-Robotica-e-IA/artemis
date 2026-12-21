@@ -92,3 +92,25 @@ def test_classifier_recognizes_genai_deadline_exceeded_shapes():
         failure = classify_failure(RuntimeError(message))
         assert failure.category is FailureCategory.TIMEOUT
         assert failure.retryable
+
+
+def test_classifier_marks_json_parse_errors_non_retryable():
+    import json
+
+    for error in (
+        ValueError("expected value at line 1 column 1"),
+        ValueError("EOF while parsing a value at line 1 column 0"),
+        ValueError(
+            "Structured Output response does not have a 'parsed' field nor a 'refusal' field."
+        ),
+        json.JSONDecodeError("Expecting value", "", 0),
+    ):
+        failure = classify_failure(error)
+        assert failure.category is FailureCategory.BAD_REQUEST
+        assert not failure.retryable
+        assert not failure.should_fallback
+
+    # Unrelated ValueErrors must stay UNKNOWN so unexpected bugs are not masked.
+    other = classify_failure(ValueError("unrelated domain error"))
+    assert other.category is FailureCategory.UNKNOWN
+    assert other.retryable

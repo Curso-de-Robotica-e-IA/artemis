@@ -16,12 +16,14 @@
 rejects such requests with 400 "Requests ending with a model turn are not
 supported"), which is the natural state after the loop's tool-free reply."""
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from artemis.agents.checker.checker import CheckReport, _structured_report
+from artemis.agents.checker.checker import CheckReport, CheckVerdict, _structured_report
+from artemis.llm.reliability import LLMPermanentError, classify_failure
+from artemis.llm.structured import ParseFailure, StructuredOutputError
 
 
 def _llm(report: CheckReport):
@@ -53,3 +55,76 @@ async def test_structured_report_keeps_user_ending_conversation_as_is():
     await _structured_report(llm, messages)
 
     assert structured.ainvoke.call_args.args[0] is messages
+
+
+@pytest.mark.asyncio
+async def test_structured_report_falls_back_to_json_extraction_on_parse_error():
+    cause = ValueError("expected value at line 1 column 1")
+    err = LLMPermanentError(str(cause), failure=classify_failure(cause), cause=cause)
+    structured = MagicMock()
+    structured.ainvoke = AsyncMock(side_effect=err)
+    llm = MagicMock()
+    llm.with_structured_output.return_value = structured
+
+    expected = CheckReport(
+        verdicts=[CheckVerdict(item_text="x", kind="verify", status="passed", evidence="ok")]
+    )
+    messages = [SystemMessage(content="s"), HumanMessage(content="h"), AIMessage(content="draft")]
+
+    with patch(
+        "artemis.agents.checker.checker.acomplete_structured",
+        new=AsyncMock(return_value=expected),
+    ) as fallback_mock:
+        result = await _structured_report(llm, messages)
+
+    assert result == expected
+    fallback_mock.assert_awaited_once()
+    call_args = fallback_mock.await_args
+    assert call_args.kwargs["schema"] is CheckReport
+    sent = call_args.args[1]
+    assert isinstance(sent[-1], HumanMessage)
+    assert sent[-2] is messages[-1]
+    assert "item_text" in str(sent[-1].content)
+    assert "status" in str(sent[-1].content)
+
+
+@pytest.mark.asyncio
+async def test_structured_report_returns_empty_report_when_json_fallback_fails():
+    cause = ValueError("expected value at line 1 column 1")
+    err = LLMPermanentError(str(cause), failure=classify_failure(cause), cause=cause)
+    structured = MagicMock()
+    structured.ainvoke = AsyncMock(side_effect=err)
+    llm = MagicMock()
+    llm.with_structured_output.return_value = structured
+
+    parse_err = StructuredOutputError(ParseFailure(raw="still bad", error="no JSON"))
+    messages = [SystemMessage(content="s"), HumanMessage(content="final iteration")]
+
+    with patch(
+        "artemis.agents.checker.checker.acomplete_structured",
+        new=AsyncMock(side_effect=parse_err),
+    ):
+        result = await _structured_report(llm, messages)
+
+    assert result == CheckReport(verdicts=[])
+
+
+@pytest.mark.asyncio
+async def test_structured_report_propagates_non_parse_permanent_error():
+    cause = RuntimeError("401 unauthorized: invalid api key")
+    err = LLMPermanentError(str(cause), failure=classify_failure(cause), cause=cause)
+    structured = MagicMock()
+    structured.ainvoke = AsyncMock(side_effect=err)
+    llm = MagicMock()
+    llm.with_structured_output.return_value = structured
+
+    with (
+        patch(
+            "artemis.agents.checker.checker.acomplete_structured",
+            new=AsyncMock(),
+        ) as fallback_mock,
+        pytest.raises(LLMPermanentError),
+    ):
+        await _structured_report(llm, [SystemMessage(content="s"), HumanMessage(content="h")])
+
+    fallback_mock.assert_not_awaited()

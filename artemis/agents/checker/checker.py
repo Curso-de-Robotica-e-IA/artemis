@@ -49,7 +49,14 @@ from artemis.constants import CHECKER_MAX_ITERATIONS
 from artemis.context import ArtemisContext
 from artemis.data_engine.context_vars import CURRENT_TRACE_ID
 from artemis.data_engine.trace import trace, trace_langchain_tool
-from artemis.services.llm import acomplete, get_llm, invoke_llm_with_timeout_message
+from artemis.llm.reliability import LLMPermanentError, is_json_parse_error
+from artemis.llm.structured import StructuredOutputError
+from artemis.services.llm import (
+    acomplete,
+    acomplete_structured,
+    get_llm,
+    invoke_llm_with_timeout_message,
+)
 from artemis.tools.history import get_history_tools
 from artemis.tools.scratchpad import get_read_note_tool_pure
 from artemis.tools.tool_wrapper import (
@@ -408,7 +415,26 @@ def _format_check_items(check_items: list) -> str:
 # --- Shared tool loop ----------------------------------------------------------------
 
 
+def _is_structured_parse_failure(exc: BaseException) -> bool:
+    if isinstance(exc, LLMPermanentError):
+        return is_json_parse_error(exc.__cause__)
+    return is_json_parse_error(exc)
+
+
+def _check_report_json_prompt() -> str:
+    schema_json = json.dumps(CheckReport.model_json_schema(), ensure_ascii=False)
+    return (
+        "Now provide your structured verdict report as a single JSON object matching this exact"
+        " JSON Schema (no surrounding prose or code fences):\n"
+        f"{schema_json}\n"
+        'Required field names for each verdict: `item_text`, `kind` (`"verify"` or `"assert"`),'
+        ' `status` (`"passed"`, `"failed"`, or `"inconclusive"`), `evidence`'
+        " (and optional `suggestion`)."
+    )
+
+
 async def _structured_report(llm, messages) -> CheckReport:
+    base_messages = messages
     structured_llm = llm.with_structured_output(CheckReport)
     # A conversation must end with a user turn: Gemini rejects requests whose
     # last message is the model's own answer ("Requests ending with a model
@@ -419,7 +445,31 @@ async def _structured_report(llm, messages) -> CheckReport:
             *messages,
             HumanMessage(content="Now provide your structured verdict report."),
         ]
-    result = await invoke_llm_with_timeout_message(structured_llm.ainvoke(messages))
+    try:
+        result = await invoke_llm_with_timeout_message(structured_llm.ainvoke(messages))
+    except (LLMPermanentError, ValidationError, ValueError) as exc:
+        if not _is_structured_parse_failure(exc):
+            raise
+        # OpenAI-compatible backends (e.g. Ollama) can emit prose/fences or
+        # <think> tags even under response_format=json_schema, crashing the
+        # SDK's streaming JSON parser before an AIMessage is built. Fall back
+        # to plain completion + tolerant extraction + one corrective re-ask.
+        logger.warning(
+            f"Structured checker output failed to parse ({exc}); falling back to JSON extraction."
+        )
+        fallback_messages = [
+            *base_messages,
+            HumanMessage(content=_check_report_json_prompt()),
+        ]
+        try:
+            result = await invoke_llm_with_timeout_message(
+                acomplete_structured(
+                    llm, fallback_messages, schema=CheckReport, correction_attempts=1
+                )
+            )
+        except StructuredOutputError as parse_exc:
+            logger.warning(f"Checker JSON fallback failed to validate CheckReport: {parse_exc}")
+            return CheckReport(verdicts=[])
     if isinstance(result, CheckReport):
         return result
     if isinstance(result, dict):
