@@ -217,7 +217,8 @@ async def test_queue_worker_execution_lifecycle():
     executed_goals = []
 
     async def fake_subprocess_exec(*args, **kwargs):
-        goal_arg = args[3]
+        assert args[3] == "run" and args[-2] == "--"
+        goal_arg = args[-1]
         executed_goals.append(goal_arg)
         proc = MagicMock()
         proc.pid = 99999
@@ -571,7 +572,8 @@ async def test_cancel_task_triggers_next_pending_task():
     executed_goals = []
 
     async def fake_subprocess_exec(*args, **kwargs):
-        goal_arg = args[3]
+        assert args[3] == "run" and args[-2] == "--"
+        goal_arg = args[-1]
         executed_goals.append(goal_arg)
         proc = MagicMock()
         proc.pid = 77777
@@ -625,7 +627,8 @@ async def test_immediate_cancel_ignores_stale_ipc_and_runs_next_task():
     task1_session_id = None
 
     async def fake_subprocess_exec(*args, **kwargs):
-        goal_arg = args[3]
+        assert args[3] == "run" and args[-2] == "--"
+        goal_arg = args[-1]
         executed_goals.append(goal_arg)
         proc = MagicMock()
         proc.pid = 88888
@@ -1014,7 +1017,8 @@ async def test_manual_stop_of_one_run_does_not_pollute_concurrent_run():
     procs: dict[str, FakeProc] = {}
 
     async def fake_subprocess_exec(*args, **kwargs):
-        goal = args[3]
+        assert args[3] == "run" and args[-2] == "--"
+        goal = args[-1]
         # Use our own pid so the reaped-process watchdog keeps waiting.
         proc = FakeProc(os.getpid())
         procs[goal] = proc
@@ -1260,3 +1264,36 @@ async def test_queue_worker_enforces_strict_serial_concurrency_across_multiple_d
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "- [/] Verificar Wi-Fi e Bluetooth",
+        "status",
+    ],
+)
+def test_build_worker_invocation_separates_goal_with_double_dash(goal):
+    """GUI worker invocations always pass explicit 'run' and terminate options with '--', goal."""
+    from artemis.main import normalize_argv
+    from artemis.runtime.adb_endpoint import AdbTarget
+
+    task_item = {
+        "session_id": "sess-123",
+        "goal": goal,
+        "profile": "pro",
+        "test_name": "smoke_test",
+    }
+    target = AdbTarget(endpoint=AdbEndpoint.local(), serial="dev-1")
+    cmd, _env = TaskQueueService._build_worker_invocation(
+        task_item,
+        "run-12345678",
+        "sess-123",
+        goal,
+        "pro",
+        target,
+    )
+    assert cmd[1:4] == ["-m", "artemis.main", "run"]
+    assert cmd[-2:] == ["--", goal]
+    # normalize_argv leaves explicit 'run' invocations untouched.
+    assert normalize_argv(["artemis", *cmd[3:]]) == ["artemis", *cmd[3:]]

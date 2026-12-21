@@ -98,6 +98,12 @@ def test_encode_image_empty_and_fallback():
     assert encode_image_for_llm("") == ""
 
 
+def _delenv_image_max_dim(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Remove every image_max_dim env override so jsonc/default precedence is exercised."""
+    for env_key in ("ARTEMIS_IMAGE_MAX_DIM", "IMAGE_MAX_DIM", "ARTEMIS_SCREENSHOT_MAX_DIM"):
+        monkeypatch.delenv(env_key, raising=False)
+
+
 def test_encode_image_reads_dynamic_artemis_jsonc_without_restart(tmp_path, monkeypatch):
     cfg_file = tmp_path / "artemis.jsonc"
     cfg_file.write_text(
@@ -112,11 +118,11 @@ def test_encode_image_reads_dynamic_artemis_jsonc_without_restart(tmp_path, monk
         encoding="utf-8",
     )
     monkeypatch.setattr("artemis.config.paths.get_config_path", lambda name, *a, **kw: cfg_file)
-    monkeypatch.setenv("ARTEMIS_IMAGE_MAX_DIM", "640")
+    _delenv_image_max_dim(monkeypatch)
 
     raw = _create_test_image_bytes(1000, 2000)
 
-    # First read picks 1600 from artemis.jsonc (takes precedence over env var).
+    # Without env overrides, artemis.jsonc is authoritative.
     b64_1600 = encode_image_for_llm(raw)
     with Image.open(io.BytesIO(base64.b64decode(b64_1600))) as im:
         assert max(im.width, im.height) == 1600
@@ -130,7 +136,7 @@ def test_encode_image_reads_dynamic_artemis_jsonc_without_restart(tmp_path, monk
     with Image.open(io.BytesIO(base64.b64decode(b64_720))) as im:
         assert max(im.width, im.height) == 720
 
-    # 0 disables downscaling even if ARTEMIS_IMAGE_MAX_DIM env var is still set.
+    # 0 in artemis.jsonc disables downscaling.
     cfg_file.write_text(
         '{"default": {"provider": "google", "model": "gemini-3.8-flash"}, "agent": {"image_max_dim": 0}}',
         encoding="utf-8",
@@ -138,6 +144,36 @@ def test_encode_image_reads_dynamic_artemis_jsonc_without_restart(tmp_path, monk
     b64_orig = encode_image_for_llm(raw)
     with Image.open(io.BytesIO(base64.b64decode(b64_orig))) as im:
         assert (im.width, im.height) == (1000, 2000)
+
+
+def test_env_image_max_dim_strictly_overrides_jsonc(tmp_path, monkeypatch):
+    """An explicitly set env var must win over agent.image_max_dim in artemis.jsonc."""
+    cfg_file = tmp_path / "artemis.jsonc"
+    cfg_file.write_text(
+        '{"default": {"provider": "google", "model": "gemini-3.8-flash"}, "agent": {"image_max_dim": 1600}}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("artemis.config.paths.get_config_path", lambda name, *a, **kw: cfg_file)
+
+    raw = _create_test_image_bytes(1000, 2000)
+
+    monkeypatch.setenv("ARTEMIS_IMAGE_MAX_DIM", "640")
+    b64_env = encode_image_for_llm(raw)
+    with Image.open(io.BytesIO(base64.b64decode(b64_env))) as im:
+        assert max(im.width, im.height) == 640
+
+    # 0 in the env var disables downscaling even when artemis.jsonc asks for 1600.
+    monkeypatch.setenv("ARTEMIS_IMAGE_MAX_DIM", "0")
+    b64_orig = encode_image_for_llm(raw)
+    with Image.open(io.BytesIO(base64.b64decode(b64_orig))) as im:
+        assert (im.width, im.height) == (1000, 2000)
+
+    # Legacy aliases honour the same strict precedence.
+    monkeypatch.delenv("ARTEMIS_IMAGE_MAX_DIM", raising=False)
+    monkeypatch.setenv("IMAGE_MAX_DIM", "800")
+    b64_alias = encode_image_for_llm(raw)
+    with Image.open(io.BytesIO(base64.b64decode(b64_alias))) as im:
+        assert max(im.width, im.height) == 800
 
 
 def test_encode_image_falls_back_to_env_when_omitted_in_jsonc(tmp_path, monkeypatch):
@@ -189,18 +225,27 @@ def test_image_scaling_logs_effective_resolution(monkeypatch):
     large = _create_test_image_bytes(1080, 2400)
     encode_image_for_llm(large, max_dim=1200, caller="flash")
     assert len(logged) == 1
-    assert "[ImageScaling] caller=flash 1080x2400 -> 540x1200 (image_max_dim=1200 [scaled]," in logged[0]
+    assert (
+        "[ImageScaling] caller=flash 1080x2400 -> 540x1200 (image_max_dim=1200 [scaled],"
+        in logged[0]
+    )
 
     logged.clear()
     encode_image_for_llm(large, max_dim=0, caller="operator")
     assert len(logged) == 1
-    assert "[ImageScaling] caller=operator 1080x2400 -> 1080x2400 (image_max_dim=0 [original]," in logged[0]
+    assert (
+        "[ImageScaling] caller=operator 1080x2400 -> 1080x2400 (image_max_dim=0 [original],"
+        in logged[0]
+    )
 
     logged.clear()
     small = _create_test_image_bytes(400, 800)
     encode_image_for_llm(small, max_dim=1280, caller="checker")
     assert len(logged) == 1
-    assert "[ImageScaling] caller=checker 400x800 -> 400x800 (image_max_dim=1280 [unchanged]," in logged[0]
+    assert (
+        "[ImageScaling] caller=checker 400x800 -> 400x800 (image_max_dim=1280 [unchanged],"
+        in logged[0]
+    )
 
     logged.clear()
     encode_image_for_llm(large, max_dim=720, caller="video_analyzer", log_resolution=False)
@@ -221,6 +266,8 @@ def _set_dynamic_image_max_dim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, 
         encoding="utf-8",
     )
     monkeypatch.setattr("artemis.config.paths.get_config_path", lambda name, *a, **kw: cfg_file)
+    # Keep the jsonc contract hermetic: a developer .env must not shadow it.
+    _delenv_image_max_dim(monkeypatch)
 
 
 @pytest.mark.asyncio

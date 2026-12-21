@@ -186,7 +186,17 @@ class Settings(BaseSettings):
         if isinstance(v, (int, float)):
             return None if v <= 0 else float(v)
         s = str(v).strip().lower()
-        if s in ("0", "-1", "none", "null", "unlimited", "infinite", "disable", "disabled", "false"):
+        if s in (
+            "0",
+            "-1",
+            "none",
+            "null",
+            "unlimited",
+            "infinite",
+            "disable",
+            "disabled",
+            "false",
+        ):
             return None
         try:
             val = float(s)

@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "artemis-direct": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--quiet",
+        "python",
+        "-c",
+        "import pathlib, runpy; p = pathlib.Path('server.py'); runpy.run_path(str(p if p.exists() else pathlib.Path('.agents/plugins/artemis-direct/server.py')), run_name='__main__')"
+      ],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}

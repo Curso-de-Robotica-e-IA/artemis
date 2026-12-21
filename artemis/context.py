@@ -175,6 +175,7 @@ class ArtemisContext(DeviceClientAccessors, BaseModel):
     _video_circuit_breaker: Any | None = PrivateAttr(default=None)
     _mobile_controller: Any | None = PrivateAttr(default=None)
     _active_driver: Any | None = PrivateAttr(default=None)
+    _memory_flushed: bool = PrivateAttr(default=False)
     """Cached device driver singleton (artemis.drivers.factory.get_driver)."""
     mcp_client_ctx: Any | None = None
     mcp_session: Any | None = None
@@ -198,6 +199,38 @@ class ArtemisContext(DeviceClientAccessors, BaseModel):
     operator's transcript prompt path (``agent.memory.transcript.enabled``).
     Lives beside ``step_memory``; the State never carries message payloads."""
 
+    async def flush_memory(self, *, timeout_seconds: float | None = None) -> None:
+        """Drain step-summary and history-chunk capsule jobs idempotently.
+
+        Call this before ``data_engine.end_session(...)`` so final visual
+        summaries and chunk ``ready`` / ``held`` traces are emitted and
+        persisted before the ``session_ended`` event fires.
+        """
+        if timeout_seconds is None and self._memory_flushed:
+            return
+
+        if self.step_memory is not None and callable(getattr(self.step_memory, "flush", None)):
+            try:
+                if timeout_seconds is None:
+                    await self.step_memory.flush()
+                else:
+                    await self.step_memory.flush(timeout_seconds=timeout_seconds)
+            except Exception as exc:
+                logger.debug(f"Step-memory flush failed; skipped: {exc}", exc_info=True)
+
+        chunker = getattr(self.transcript_ledger, "chunker", None)
+        if chunker is not None and callable(getattr(chunker, "flush", None)):
+            try:
+                if timeout_seconds is None:
+                    await chunker.flush()
+                else:
+                    await chunker.flush(timeout_seconds=timeout_seconds)
+            except Exception as exc:
+                logger.debug(f"History chunk flush failed; skipped: {exc}", exc_info=True)
+
+        if timeout_seconds is None:
+            self._memory_flushed = True
+
     async def __aenter__(self) -> ArtemisContext:
         return self
 
@@ -212,30 +245,13 @@ class ArtemisContext(DeviceClientAccessors, BaseModel):
             finally:
                 self.action_session = None
 
-        # Drain in-flight step-summary jobs before the generic background-task
-        # sweep: the shared service owns its own bounded flush semantics. On an
-        # exceptional exit the flush is skipped and the jobs are cancelled below.
-        if self.step_memory is not None and callable(getattr(self.step_memory, "flush", None)):
-            try:
-                if exc_type is None:
-                    await self.step_memory.flush()
-                else:
-                    await self.step_memory.flush(timeout_seconds=0.0)
-            except Exception as exc:
-                logger.debug(f"Step-memory flush failed; skipped: {exc}", exc_info=True)
-
-        # Drain in-flight chunk capsule jobs the same way (M3): the chunk
-        # manager persists any harvested capsules so the DB copy is complete
-        # even though the frozen transcript text is not re-rendered.
-        chunker = getattr(self.transcript_ledger, "chunker", None)
-        if chunker is not None and callable(getattr(chunker, "flush", None)):
-            try:
-                if exc_type is None:
-                    await chunker.flush()
-                else:
-                    await chunker.flush(timeout_seconds=0.0)
-            except Exception as exc:
-                logger.debug(f"History chunk flush failed; skipped: {exc}", exc_info=True)
+        # Drain in-flight step-summary and chunk-capsule jobs before the generic
+        # background-task sweep (safety net if flush_memory() was not already
+        # invoked prior to end_session). On an exceptional exit, pass timeout=0.0.
+        if exc_type is None:
+            await self.flush_memory()
+        elif not self._memory_flushed:
+            await self.flush_memory(timeout_seconds=0.0)
 
         if self.background_tasks:
             tasks = list(self.background_tasks)

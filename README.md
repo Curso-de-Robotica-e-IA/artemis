@@ -91,9 +91,11 @@ Extract strongly typed data directly from mobile screens using Pydantic models:
 from pydantic import BaseModel, Field
 from artemis import ArtemisRunner
 
+
 class BatteryInfo(BaseModel):
     percentage: int = Field(description="Battery level as an integer between 0 and 100")
     is_charging: bool = Field(description="True if device is plugged into a charger")
+
 
 with ArtemisRunner(profile="pro") as bot:
     info = bot.run(
@@ -112,6 +114,7 @@ For native `asyncio` workflows and custom event streams:
 import asyncio
 from artemis import Agent
 
+
 async def main():
     agent = Agent(device_serial="emulator-5554")
     await agent.init()
@@ -123,6 +126,7 @@ async def main():
         print(f"Status: {result.status} | Steps: {result.steps_taken}")
     finally:
         await agent.clean()
+
 
 if __name__ == "__main__":
     asyncio.run(main())

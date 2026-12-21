@@ -62,6 +62,7 @@ class UnifiedMobileController(UnifiedMobileControllerBase):
         except TypeError:
             data = await self._driver.get_screen_data()
         from third_party.mobile_use.controllers.unified_controller import ScreenDataResponse
+
         return ScreenDataResponse(
             base64=data.screenshot_base64,
             elements=data.ui_elements or [],

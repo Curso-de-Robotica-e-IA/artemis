@@ -984,6 +984,7 @@ class HistoryChunkManager:
         self._awaiting: list[dict[str, Any]] = []
         self._chunk_counter = 0
         self._era_counter = 0
+        self._last_base_tokens: int | None = None
 
     def _build_capsule_service(self, ctx: Any) -> StepMemoryService:
         kwargs: dict[str, Any] = {}
@@ -1498,7 +1499,7 @@ class HistoryChunkManager:
             ) - self._chars_to_tokens(chunk.source_chars, ledger)
         return max(0, int(base_tokens) + delta)
 
-    def _announce_held(self, base_tokens: int, ledger: Any = None) -> None:
+    def _announce_held(self, base_tokens: int | None = None, ledger: Any = None) -> None:
         """Once per chunk: its capsule is ready but the start gate holds the
         original text live. The timeline line stays ``running`` with a
         ``held`` note so the UI can say the summary is ready and waiting."""
@@ -1508,17 +1509,19 @@ class HistoryChunkManager:
             if chunk is None or chunk.status != "ready" or entry.get("held_announced"):
                 continue
             entry["held_announced"] = True
+            extra: dict[str, Any] = {
+                "summary_tokens": self._chars_to_tokens(len(render_chunk_block(chunk)), ledger),
+                "context_budget": self._budget,
+                "swap_at_tokens": threshold,
+            }
+            if base_tokens is not None:
+                extra["context_tokens"] = int(base_tokens)
             self._announce(
                 chunk,
                 "running",
                 phase=COMPRESSION_PHASE_READY,
                 note="held",
-                extra={
-                    "summary_tokens": self._chars_to_tokens(len(render_chunk_block(chunk)), ledger),
-                    "context_tokens": int(base_tokens),
-                    "context_budget": self._budget,
-                    "swap_at_tokens": threshold,
-                },
+                extra=extra,
             )
 
     def _partition(self, eligible: list[dict]) -> list[tuple[str | None, list[dict]]]:
@@ -1576,12 +1579,19 @@ class HistoryChunkManager:
         """
         if self._meter_getter is not None:
             try:
-                return self._meter_getter()
+                measured = self._meter_getter()
+                if measured is not None:
+                    self._last_base_tokens = int(measured)
+                return measured
             except Exception:
                 return None
         try:
             last = getattr(ledger, "last_prompt_tokens", None)
-            return int(last) if last else None
+            if last:
+                measured = int(last)
+                self._last_base_tokens = measured
+                return measured
+            return None
         except (TypeError, ValueError):
             return None
 
@@ -1932,3 +1942,7 @@ class HistoryChunkManager:
             self._harvest_capsules()
         except Exception as e:
             logger.debug(f"Chunk capsule harvest at flush skipped: {e}")
+        try:
+            self._announce_held(self._last_base_tokens, ledger=None)
+        except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as e:
+            logger.debug(f"Chunk held announcement at flush skipped: {e}")

@@ -39,9 +39,10 @@ COLOR_PALETTE = [
 @dataclass
 class DetectedItem:
     """Representa um elemento/ícone individual localizado na tela."""
+
     label: str
     normalized_coords: tuple[int, int]  # (x, y) na escala 0-1000 (x=horizontal, y=vertical)
-    pixel_coords: tuple[int, int]       # (pixel_x, pixel_y) na resolução nativa da tela
+    pixel_coords: tuple[int, int]  # (pixel_x, pixel_y) na resolução nativa da tela
     index: int = 1
 
     def to_dict(self) -> dict[str, Any]:
@@ -56,6 +57,7 @@ class DetectedItem:
 @dataclass
 class DetectionResult:
     """Resultado consolidado da detecção de múltiplos ícones."""
+
     query: str | list[str]
     found: bool
     total_found: int
@@ -120,7 +122,9 @@ class IconDetector:
         # Ignora avisos/banners procurando pelo header PNG padrão (\x89PNG\r\n\x1a\n)
         png_idx = res.stdout.find(b"\x89PNG\r\n\x1a\n")
         if png_idx == -1:
-            raise RuntimeError(f"Erro ao capturar screenshot via adb: {res.stderr.decode(errors='replace')}")
+            raise RuntimeError(
+                f"Erro ao capturar screenshot via adb: {res.stderr.decode(errors='replace')}"
+            )
         return Image.open(io.BytesIO(res.stdout[png_idx:]))
 
     async def detect(
@@ -184,7 +188,10 @@ class IconDetector:
         messages = [
             HumanMessage(
                 content=[
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"},
+                    },
                     {"type": "text", "text": prompt},
                 ]
             )
@@ -266,10 +273,12 @@ class IconDetector:
         for idx, item in enumerate(items):
             color = COLOR_PALETTE[idx % len(COLOR_PALETTE)]
             px, py = item.pixel_coords
-            #x_norm, y_norm = item.normalized_coords
+            # x_norm, y_norm = item.normalized_coords
 
             # Círculo externo
-            draw.ellipse([px - radius, py - radius, px + radius, py + radius], outline=color, width=6)
+            draw.ellipse(
+                [px - radius, py - radius, px + radius, py + radius], outline=color, width=6
+            )
             # Mira central
             draw.line([px - radius - 12, py, px + radius + 12, py], fill=color, width=2)
             draw.line([px, py - radius - 12, px, py + radius + 12], fill=color, width=2)
@@ -279,15 +288,32 @@ class IconDetector:
             # Emblema numérico [1], [2] acima do círculo
             badge_text = f"[{item.index}]"
             draw.rectangle([px - 14, py - radius - 24, px + 14, py - radius - 2], fill=color)
-            draw.text((px - 9, py - radius - 20), badge_text, fill="black", stroke_width=4, stroke_fill="white")
+            draw.text(
+                (px - 9, py - radius - 20),
+                badge_text,
+                fill="black",
+                stroke_width=4,
+                stroke_fill="white",
+            )
 
             # Rótulo de texto com coordenadas abaixo
             text = f"{item.index}. {item.label} ({px}, {py})"
             box_w = min(len(text) * 10 + 16, w - px + radius)
             box_y1 = min(py + radius + 6, h - 35)
             box_y2 = min(box_y1 + 28, h - 2)
-            draw.rectangle([px - radius, box_y1, px - radius + box_w, box_y2], fill="black", outline=color, width=6)
-            draw.text((px - radius + 8, box_y1 + 6), text, fill="white", stroke_width=4, stroke_fill="black")
+            draw.rectangle(
+                [px - radius, box_y1, px - radius + box_w, box_y2],
+                fill="black",
+                outline=color,
+                width=6,
+            )
+            draw.text(
+                (px - radius + 8, box_y1 + 6),
+                text,
+                fill="white",
+                stroke_width=4,
+                stroke_fill="black",
+            )
 
         annotated.save(output_path)
 
@@ -295,6 +321,7 @@ class IconDetector:
 # ==============================================================================
 # Funções de Conveniência (API Simples)
 # ==============================================================================
+
 
 def detect_icon(
     image_path: str | Path,
@@ -322,6 +349,7 @@ def capture_and_detect(
 # Execução via Linha de Comando (CLI)
 # ==============================================================================
 
+
 def main():
     parser = argparse.ArgumentParser(
         description="Detector de Múltiplos Ícones e Elementos Visuais Desacoplado do Artemis"
@@ -329,13 +357,39 @@ def main():
     parser.add_argument(
         "queries",
         nargs="*",
-        default=["aspect ratio options", "zoom options", "flash options", "camera switch", "photo capture", "portrait mode", "video mode", "settings"],
+        default=[
+            "aspect ratio options",
+            "zoom options",
+            "flash options",
+            "camera switch",
+            "photo capture",
+            "portrait mode",
+            "video mode",
+            "settings",
+        ],
         help="Nomes ou descrições dos ícones/elementos a localizar (ex: 'flash on' 'flash off' ou 'camera, phone, settings')",
     )
-    parser.add_argument("--query", "-q", action="append", help="Adiciona uma query individual de busca (pode repetir: -q 'item1' -q 'item2')")
-    parser.add_argument("--image", "-i", default='Screenshot3.png', help="Caminho para imagem local (se omitido, captura da tela)")
-    parser.add_argument("--device", "-d", default="N0OJ460182", help="Serial ADB do dispositivo (padrão: N0OJ460182)")
-    parser.add_argument("--output", "-o", default="result3.png", help="Arquivo onde salvar a imagem anotada")
+    parser.add_argument(
+        "--query",
+        "-q",
+        action="append",
+        help="Adiciona uma query individual de busca (pode repetir: -q 'item1' -q 'item2')",
+    )
+    parser.add_argument(
+        "--image",
+        "-i",
+        default="Screenshot3.png",
+        help="Caminho para imagem local (se omitido, captura da tela)",
+    )
+    parser.add_argument(
+        "--device",
+        "-d",
+        default="N0OJ460182",
+        help="Serial ADB do dispositivo (padrão: N0OJ460182)",
+    )
+    parser.add_argument(
+        "--output", "-o", default="result3.png", help="Arquivo onde salvar a imagem anotada"
+    )
     parser.add_argument("--json", action="store_true", help="Imprime o resultado em formato JSON")
 
     args = parser.parse_args()
@@ -356,7 +410,9 @@ def main():
     print(f"🔍 Buscando {len(final_queries)} elementos: {final_queries}...")
     if args.image:
         print(f"🖼️  Usando imagem local: {args.image}")
-        res = asyncio.run(detector.detect(image=args.image, query=final_queries, output_path=args.output))
+        res = asyncio.run(
+            detector.detect(image=args.image, query=final_queries, output_path=args.output)
+        )
     else:
         print(f"📱 Capturando tela do dispositivo: {args.device}...")
         img = detector.capture_screen(args.device)
@@ -372,7 +428,9 @@ def main():
         for item in res.items:
             print(f"  [{item.index}] {item.label}:")
             print(f"      📍 Normalizado (x, y): {item.normalized_coords}")
-            print(f"      🎯 Pixels na tela ({res.screen_size[0]}x{res.screen_size[1]}): {item.pixel_coords}\n")
+            print(
+                f"      🎯 Pixels na tela ({res.screen_size[0]}x{res.screen_size[1]}): {item.pixel_coords}\n"
+            )
         if res.annotated_image_path:
             print(f"🖼️  Imagem anotada com todas as miras salva em: {res.annotated_image_path}")
     else:

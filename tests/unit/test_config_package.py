@@ -226,7 +226,7 @@ def test_runtime_state_and_ipc(tmp_path, monkeypatch):
     """Test IPC port and LS address state helpers."""
     import urllib.request
 
-    monkeypatch.setattr(urllib.request, "urlopen", MagicMock(side_effect=Exception("offline")))
+    monkeypatch.setattr(urllib.request, "urlopen", MagicMock(side_effect=OSError("offline")))
     ipc_state_file = tmp_path / ".artemis_ipc_port"
     monkeypatch.setattr("artemis.config.runtime.get_ipc_port_file", lambda: ipc_state_file)
     monkeypatch.setattr("artemis.config.runtime.ROOT_DIR", tmp_path)
@@ -777,3 +777,84 @@ class TestRunTuningSummary:
         summary = run_tuning_for_profile("pro", checker=checker, explorer=explorer)
         assert summary["verification_level"] == verification_level_for_checker(checker)
         assert summary["explorer_mode"] == explorer.resolve(profile="pro")
+
+
+def test_read_ipc_port_negative_cooldown_dynamic_port_and_file_bypass(tmp_path, monkeypatch):
+    """HTTP probe applies cooldown, respects server info port, resets on write/clear,
+    and still immediately discovers port files written during cooldown."""
+    import json
+    import urllib.request
+
+    from artemis.config import runtime
+
+    monkeypatch.delenv("ARTEMIS_IPC_PORT", raising=False)
+    ipc_state_file = tmp_path / ".artemis_ipc_port"
+    server_info_file = tmp_path / ".artemis_server_info.json"
+    server_info_file.write_text(
+        json.dumps({"pid": 123, "host": "0.0.0.0", "port": 8765}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(runtime, "get_ipc_port_file", lambda: ipc_state_file)
+    monkeypatch.setattr(runtime, "get_server_info_file", lambda: server_info_file)
+    monkeypatch.setattr(runtime, "ROOT_DIR", tmp_path)
+    monkeypatch.setattr(runtime, "get_app_dir", lambda: tmp_path)
+    monkeypatch.setattr(runtime, "get_temp_dir", lambda: tmp_path / "tmp")
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    monkeypatch.setattr(runtime, "_last_ipc_http_probe_failed_at", None)
+
+    seen_urls: list[str] = []
+
+    def _fail_urlopen(req, timeout=0.2):
+        seen_urls.append(req.full_url)
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fail_urlopen)
+
+    assert read_ipc_port() is None
+    assert read_ipc_port() is None
+    assert seen_urls == ["http://127.0.0.1:8765/api/status"]
+
+    # Port file appearing during cooldown is discovered immediately.
+    ipc_state_file.write_text("50123", encoding="utf-8")
+    assert read_ipc_port() == 50123
+    assert len(seen_urls) == 1
+
+    # Clearing resets cooldown so the next lookup probes HTTP again.
+    clear_ipc_port()
+    assert read_ipc_port() is None
+    assert len(seen_urls) == 2
+
+    # Writing also resets cooldown.
+    write_ipc_port(50124)
+    assert runtime._last_ipc_http_probe_failed_at is None
+    clear_ipc_port()
+
+
+def test_touch_api_lazy_exports_without_runtime_warning():
+    """touch_api package lazy-exports app/create_touch_api_app without runpy RuntimeWarning."""
+    import subprocess
+    import sys
+
+    from artemis.interfaces.touch_api import app, create_touch_api_app
+
+    assert app is not None
+    assert callable(create_touch_api_app)
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-W",
+            "error::RuntimeWarning",
+            "-c",
+            (
+                "import runpy; "
+                "runpy.run_module('artemis.interfaces.touch_api.server', run_name='probe')"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "RuntimeWarning" not in proc.stderr

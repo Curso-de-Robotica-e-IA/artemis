@@ -149,85 +149,136 @@ def _extract_bounds(val: Any) -> list[int] | None:
     return None
 
 
+_SCROLLABLE_CLASS_KEYWORDS = (
+    "scrollview",
+    "recyclerview",
+    "listview",
+    "webview",
+    "viewpager",
+    "nestedscrollview",
+)
+
+
+def _is_scrollable_node(node: dict[str, Any]) -> bool:
+    """Return True if a UI hierarchy node or indexed element is scrollable."""
+    if node.get("scrollable") is True or str(node.get("scrollable", "")).lower() == "true":
+        return True
+    cls_name = str(node.get("class") or node.get("className") or "").lower()
+    return any(kw in cls_name for kw in _SCROLLABLE_CLASS_KEYWORDS)
+
+
+def _bounds_area(b: list[int]) -> int:
+    return max(0, b[2] - b[0]) * max(0, b[3] - b[1])
+
+
+def _meets_scroll_min_size(
+    bounds: list[int],
+    direction: str | None,
+    screen_width: int,
+    screen_height: int,
+) -> bool:
+    """Validate minimum scrollable container size along the requested swipe axis."""
+    w = bounds[2] - bounds[0]
+    h = bounds[3] - bounds[1]
+    dir_str = str(direction).strip().lower() if direction else ""
+    if dir_str in ("up", "down"):
+        return h >= int(screen_height * 0.15) and w >= 50
+    if dir_str in ("left", "right"):
+        return w >= int(screen_width * 0.25) and h >= 40
+    return w >= int(screen_width * 0.25) and h >= int(screen_height * 0.15)
+
+
 def resolve_scrollable_container_bounds(
     target: Any = None,
     indexed_elements: list[dict[str, Any]] | None = None,
     ui_hierarchy: list[dict[str, Any]] | None = None,
     screen_width: int = 1080,
     screen_height: int = 2400,
+    direction: str | None = None,
 ) -> list[int]:
     """Resolves the best-effort bounding box [left, top, right, bottom] for scrolling.
 
     Heuristic Priority:
-    1. Explicit target element bounds (if target index/element/bounds passed).
-    2. Primary active scrollable container (RecyclerView, ScrollView, ListView, WebView, ViewPager).
+    1. Explicit target bounds (when large enough for the swipe axis) or explicit
+       scrollable target element bounds. If a leaf/undersized target is passed,
+       its center anchors the enclosing scrollable container search below.
+    2. Smallest valid scrollable container enclosing the target center, or largest
+       active scrollable container (flat or nested hierarchy, plus indexed_elements).
     3. Fallback to full screen [0, 0, screen_width, screen_height].
     """
+    anchor_point: tuple[float, float] | None = None
+
     # 1. Target element reference
     if target is not None:
         direct_b = _extract_bounds(target)
         if direct_b and len(direct_b) == 4:
-            return direct_b
+            if _meets_scroll_min_size(direct_b, direction, screen_width, screen_height):
+                return direct_b
+            anchor_point = (
+                (direct_b[0] + direct_b[2]) / 2.0,
+                (direct_b[1] + direct_b[3]) / 2.0,
+            )
+        else:
+            target_idx = None
+            if isinstance(target, (int, float)) and not isinstance(target, bool):
+                target_idx = int(target)
+            elif isinstance(target, str) and target.strip().isdigit():
+                target_idx = int(target.strip())
 
-        target_idx = None
-        if isinstance(target, (int, float)):
-            target_idx = int(target)
-        elif isinstance(target, str) and target.strip().isdigit():
-            target_idx = int(target.strip())
+            if target_idx is not None and indexed_elements:
+                if 1 <= target_idx <= len(indexed_elements):
+                    elem = indexed_elements[target_idx - 1]
+                    b = _extract_bounds(elem.get("bounds"))
+                    if b and len(b) == 4:
+                        if _is_scrollable_node(elem) and _meets_scroll_min_size(
+                            b, direction, screen_width, screen_height
+                        ):
+                            return b
+                        anchor_point = (
+                            (b[0] + b[2]) / 2.0,
+                            (b[1] + b[3]) / 2.0,
+                        )
 
-        if target_idx is not None and indexed_elements:
-            if 1 <= target_idx <= len(indexed_elements):
-                elem = indexed_elements[target_idx - 1]
-                b = _extract_bounds(elem.get("bounds"))
-                if b and len(b) == 4:
-                    return b
-
-    # 2. Look for primary scrollable container in ui_hierarchy or indexed_elements
+    # 2. Collect valid scrollable containers across ui_hierarchy (flat or nested)
+    #    and indexed_elements (essential for FlashRunner when ui_hierarchy is None).
     candidates: list[list[int]] = []
+    seen_bounds: set[tuple[int, int, int, int]] = set()
 
-    def scan_hierarchy(nodes: list[dict[str, Any]]):
+    def _maybe_add_candidate(node: dict[str, Any]) -> None:
+        if not _is_scrollable_node(node):
+            return
+        b = _extract_bounds(node.get("bounds"))
+        if b and len(b) == 4 and _meets_scroll_min_size(b, direction, screen_width, screen_height):
+            key = (b[0], b[1], b[2], b[3])
+            if key not in seen_bounds:
+                seen_bounds.add(key)
+                candidates.append(b)
+
+    def scan_hierarchy(nodes: list[dict[str, Any]]) -> None:
         for node in nodes:
             if not isinstance(node, dict):
                 continue
-            is_scroll = (
-                node.get("scrollable") is True or str(node.get("scrollable", "")).lower() == "true"
-            )
-            cls_name = str(node.get("class") or node.get("className") or "").lower()
-            if not is_scroll:
-                for kw in ("scrollview", "recyclerview", "listview", "webview", "viewpager"):
-                    if kw in cls_name:
-                        is_scroll = True
-                        break
-            if is_scroll:
-                b = _extract_bounds(node.get("bounds"))
-                if b and len(b) == 4:
-                    w = b[2] - b[0]
-                    h = b[3] - b[1]
-                    if w >= int(screen_width * 0.25) and h >= int(screen_height * 0.15):
-                        candidates.append(b)
+            _maybe_add_candidate(node)
             children = node.get("children")
             if isinstance(children, list) and children:
                 scan_hierarchy(children)
 
     if ui_hierarchy:
         scan_hierarchy(ui_hierarchy)
-    elif indexed_elements:
+    if indexed_elements:
         for elem in indexed_elements:
-            b = _extract_bounds(elem.get("bounds"))
-            cls_name = str(elem.get("class") or elem.get("className") or "").lower()
-            if any(
-                kw in cls_name
-                for kw in ("scrollview", "recyclerview", "listview", "webview", "viewpager")
-            ):
-                if b and len(b) == 4:
-                    candidates.append(b)
+            if isinstance(elem, dict):
+                _maybe_add_candidate(elem)
 
     if candidates:
+        if anchor_point is not None:
+            cx, cy = anchor_point
+            enclosing = [b for b in candidates if b[0] <= cx <= b[2] and b[1] <= cy <= b[3]]
+            if enclosing:
+                enclosing.sort(key=_bounds_area)
+                return enclosing[0]
 
-        def area(b: list[int]) -> int:
-            return max(0, b[2] - b[0]) * max(0, b[3] - b[1])
-
-        candidates.sort(key=area, reverse=True)
+        candidates.sort(key=_bounds_area, reverse=True)
         return candidates[0]
 
     return [0, 0, screen_width, screen_height]
@@ -252,6 +303,7 @@ def compute_smart_swipe_coordinates(
         ui_hierarchy=ui_hierarchy,
         screen_width=width,
         screen_height=height,
+        direction=direction,
     )
 
     c_left = max(0, min(width - 1, container[0]))

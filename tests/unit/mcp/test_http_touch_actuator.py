@@ -506,4 +506,3 @@ def test_touch_api_default_port_is_11431(monkeypatch):
         host="127.0.0.1",
         port=11431,
     )
-

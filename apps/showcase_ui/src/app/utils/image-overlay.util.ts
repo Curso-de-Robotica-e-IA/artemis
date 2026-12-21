@@ -190,13 +190,17 @@ export function drawActionCoordinatesOnOverlay(
       return;
     }
 
+    const explicitPixel = (act.coordinate_space || args.coordinate_space) === 'pixel';
+
     // 1. Multi-point click sequence (High priority for click_sequence / tap_sequence)
     const isSequenceAction = actionName.includes('sequence') || Boolean(act.sequence || args.sequence || act.normalized_sequence || args.normalized_sequence);
     const rawSeq = act.normalized_sequence || args.normalized_sequence || act.sequence || args.sequence || act.targets || args.targets || (Array.isArray(act.coordinates) && Array.isArray(act.coordinates[0]) ? act.coordinates : null) || (Array.isArray(args.coordinates) && Array.isArray(args.coordinates[0]) ? args.coordinates : null);
     const seqPoints = parseSequenceCoordinates(rawSeq);
 
     if (seqPoints && seqPoints.length > 0 && (isSequenceAction || seqPoints.length > 1)) {
-      const isNormSeq = Boolean(act.normalized_sequence || args.normalized_sequence) || seqPoints.every(p => p[0] <= 1000 && p[1] <= 1000);
+      const hasNormSeq = Boolean(act.normalized_sequence || args.normalized_sequence);
+      const seqExplicitPixel = explicitPixel && !hasNormSeq;
+      const isNormSeq = hasNormSeq || (!explicitPixel && seqPoints.every(p => p[0] <= 1000 && p[1] <= 1000));
       // Draw connecting lines between consecutive points
       for (let i = 0; i < seqPoints.length - 1; i++) {
         createSequenceConnector(
@@ -204,7 +208,8 @@ export function drawActionCoordinatesOnOverlay(
           seqPoints[i + 1][0], seqPoints[i + 1][1],
           naturalWidth, naturalHeight,
           overlay,
-          isNormSeq
+          isNormSeq,
+          seqExplicitPixel
         );
       }
       // Draw numbered markers for each point in the sequence
@@ -216,7 +221,8 @@ export function drawActionCoordinatesOnOverlay(
           overlay,
           isNormSeq,
           idx + 1,
-          seqPoints.length
+          seqPoints.length,
+          seqExplicitPixel
         );
       });
       return;
@@ -235,13 +241,15 @@ export function drawActionCoordinatesOnOverlay(
                       args.end_coordinates || args.end_point || args.end || args.to);
 
     if (startCoords && endCoords && startCoords.length >= 2 && endCoords.length >= 2) {
+      const hasNormStartEnd = Boolean(normStart && normEnd);
       createLineMarker(
         startCoords[0], startCoords[1],
         endCoords[0], endCoords[1],
         naturalWidth, naturalHeight,
         overlay,
-        Boolean(normStart && normEnd),
-        actionName
+        hasNormStartEnd,
+        actionName,
+        explicitPixel && !hasNormStartEnd
       );
       return;
     }
@@ -268,11 +276,23 @@ export function drawActionCoordinatesOnOverlay(
           naturalWidth, naturalHeight,
           overlay,
           isNorm,
-          actionName
+          actionName,
+          explicitPixel && !isNorm
         );
         return;
       } else if (rawCoords.length === 2 && !isSwipeLike) {
-        createPointMarker(rawCoords[0], rawCoords[1], actionName, naturalWidth, naturalHeight, overlay, isNorm);
+        createPointMarker(
+          rawCoords[0],
+          rawCoords[1],
+          actionName,
+          naturalWidth,
+          naturalHeight,
+          overlay,
+          isNorm,
+          undefined,
+          undefined,
+          explicitPixel && !isNorm
+        );
         return;
       }
     }
@@ -312,7 +332,18 @@ export function drawActionCoordinatesOnOverlay(
 
     // 5. Default tap/click coordinate fallback
     if (rawCoords && Array.isArray(rawCoords) && rawCoords.length === 2) {
-      createPointMarker(rawCoords[0], rawCoords[1], actionName, naturalWidth, naturalHeight, overlay, isNorm);
+      createPointMarker(
+        rawCoords[0],
+        rawCoords[1],
+        actionName,
+        naturalWidth,
+        naturalHeight,
+        overlay,
+        isNorm,
+        undefined,
+        undefined,
+        explicitPixel && !isNorm
+      );
     }
   });
 }
@@ -329,13 +360,14 @@ export function createPointMarker(
   overlay: HTMLElement, 
   isNormalized: boolean = false,
   sequenceIndex?: number,
-  totalSequence?: number
+  totalSequence?: number,
+  explicitPixel: boolean = false
 ): void {
   let pctX: number;
   let pctY: number;
 
-  // Accurate 0-1000 scale resolution
-  if (isNormalized || (!isNormalized && x <= 1000 && y <= 1000)) {
+  // Accurate 0-1000 scale resolution (never rescale explicit pixel coordinates)
+  if (isNormalized || (!explicitPixel && x <= 1000 && y <= 1000)) {
     pctX = x / 10;
     pctY = y / 10;
   } else {
@@ -445,9 +477,10 @@ export function createSequenceConnector(
   naturalWidth: number,
   naturalHeight: number,
   overlay: HTMLElement,
-  isNormalized: boolean = false
+  isNormalized: boolean = false,
+  explicitPixel: boolean = false
 ): void {
-  const isNormCoord = isNormalized || (x1 <= 1000 && y1 <= 1000 && x2 <= 1000 && y2 <= 1000);
+  const isNormCoord = isNormalized || (!explicitPixel && x1 <= 1000 && y1 <= 1000 && x2 <= 1000 && y2 <= 1000);
   const pctX1 = isNormCoord ? x1 / 10 : (x1 / (naturalWidth || 1080)) * 100;
   const pctY1 = isNormCoord ? y1 / 10 : (y1 / (naturalHeight || 2400)) * 100;
   const pctX2 = isNormCoord ? x2 / 10 : (x2 / (naturalWidth || 1080)) * 100;
@@ -536,9 +569,10 @@ export function createLineMarker(
   naturalHeight: number, 
   overlay: HTMLElement, 
   isNormalized: boolean = false,
-  actionType: string = 'swipe'
+  actionType: string = 'swipe',
+  explicitPixel: boolean = false
 ): void {
-  const isNormCoord = isNormalized || (x1 <= 1000 && y1 <= 1000 && x2 <= 1000 && y2 <= 1000);
+  const isNormCoord = isNormalized || (!explicitPixel && x1 <= 1000 && y1 <= 1000 && x2 <= 1000 && y2 <= 1000);
   const pctX1 = isNormCoord ? x1 / 10 : (x1 / (naturalWidth || 1080)) * 100;
   const pctY1 = isNormCoord ? y1 / 10 : (y1 / (naturalHeight || 2400)) * 100;
   const pctX2 = isNormCoord ? x2 / 10 : (x2 / (naturalWidth || 1080)) * 100;

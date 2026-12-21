@@ -94,14 +94,15 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
 
-      - name: Build Artemis distributions
+      - name: Build client and Artemis distributions
         run: |
+          uv build --package artemis-client --wheel --out-dir dist
           uv build --package artemis --wheel --sdist --out-dir dist
 
       - name: Install wheels in a clean environment
         run: |
           uv venv .smoke-venv --python 3.12
-          uv pip install --python .smoke-venv/bin/python dist/artemis-*.whl
+          uv pip install --python .smoke-venv/bin/python dist/artemis_client-*.whl dist/artemis-*.whl
 
       - name: Smoke-test installed package and CLI
         shell: bash

@@ -143,7 +143,9 @@ async def test_android_driver_drag_motionevent_and_fallback():
     ok = await driver.drag(100, 200, 500, 200, hold_ms=1500, duration_ms=200)
     assert ok is True
     cmd = mock_adb_device.shell.call_args.args[0]
-    assert cmd.startswith("input motionevent DOWN 100 200 && sleep 1.500 && input motionevent MOVE ")
+    assert cmd.startswith(
+        "input motionevent DOWN 100 200 && sleep 1.500 && input motionevent MOVE "
+    )
     assert "input motionevent MOVE 500 200" in cmd
     assert cmd.endswith("input motionevent UP 500 200")
 
@@ -160,7 +162,9 @@ async def test_android_driver_drag_motionevent_and_fallback():
     ok_fb = await driver.drag(100, 200, 500, 600, hold_ms=1200, duration_ms=500)
     assert ok_fb is True
     assert mock_adb_device.shell.call_count == 2
-    assert mock_adb_device.shell.call_args_list[1].args[0] == "input draganddrop 100 200 500 600 500"
+    assert (
+        mock_adb_device.shell.call_args_list[1].args[0] == "input draganddrop 100 200 500 600 500"
+    )
 
     # Returns False when both motionevent and fallback fail
     mock_adb_device.shell.reset_mock()
@@ -194,7 +198,9 @@ async def test_android_driver_drag_and_hold_then_drop_and_auto_release():
     # 1. Fresh drag_and_hold sends DOWN -> sleep -> MOVE without UP
     assert await driver.drag_and_hold(200, 1200, 200, 1000, hold_ms=1200, duration_ms=200) is True
     cmd1 = mock_adb_device.shell.call_args.args[0]
-    assert cmd1.startswith("input motionevent DOWN 200 1200 && sleep 1.200 && input motionevent MOVE ")
+    assert cmd1.startswith(
+        "input motionevent DOWN 200 1200 && sleep 1.200 && input motionevent MOVE "
+    )
     assert "UP" not in cmd1
     assert driver._held_position == (200, 1000)
 

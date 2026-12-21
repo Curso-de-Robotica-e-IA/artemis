@@ -141,6 +141,7 @@ async def test_images_endpoint_serves_from_execution_folders():
             assert res.status_code == 200
     finally:
         import shutil
+
         shutil.rmtree(exec_dir, ignore_errors=True)
 
 

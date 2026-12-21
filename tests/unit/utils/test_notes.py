@@ -163,3 +163,64 @@ def test_append_note_content(tmp_path):
 
     append_note_content(base_dir, "no_newline", "added text")
     assert read_note_content(base_dir, "no_newline") == "no newline\nadded text\n"
+
+
+def test_record_subgoal_hash_chain_strict_top_level_one_to_one(tmp_path):
+    """Only strict 1-to-1 top-level milestone renames are recorded; cycles are rejected."""
+    import json
+
+    from artemis.utils.notes import record_subgoal_hash_chain
+    from artemis.utils.plan_grammar import subgoal_hash
+    from artemis.utils.task_tree import get_all_subgoal_aliases
+
+    chain_path = tmp_path / "notes" / "subgoal_hash_chain.json"
+
+    # 1. Phase transition ([/] -> [x], [ ] -> [/]) writes nothing.
+    record_subgoal_hash_chain(
+        tmp_path,
+        "- [/] Phase 0\n- [ ] Phase 1",
+        "- [x] Phase 0\n- [/] Phase 1",
+    )
+    assert not chain_path.exists()
+
+    # 2. Nested sub-task edits write nothing.
+    record_subgoal_hash_chain(
+        tmp_path,
+        '- [/] Phase 0\n  - [/] Tap "Open"\n- [ ] Phase 1',
+        '- [/] Phase 0\n  - [x] Tap "Open"\n  - [/] Tap "Done"\n- [ ] Phase 1',
+    )
+    assert not chain_path.exists()
+
+    # 3. 1->2 split and 2->2 block replace write nothing.
+    record_subgoal_hash_chain(
+        tmp_path,
+        "- [/] Phase 0\n- [ ] Phase 1",
+        "- [/] Phase 0a\n- [ ] Phase 0b\n- [ ] Phase 1",
+    )
+    assert not chain_path.exists()
+
+    record_subgoal_hash_chain(
+        tmp_path,
+        "- [/] Phase 0\n- [ ] Phase 1\n- [ ] Phase 2",
+        "- [/] New A\n- [ ] New B\n- [ ] Phase 2",
+    )
+    assert not chain_path.exists()
+
+    # 4. Strict 1-to-1 in-place top-level rename records old_hash -> new_hash.
+    record_subgoal_hash_chain(
+        tmp_path,
+        "- [/] Check Wi-Fi\n- [ ] Finish",
+        "- [/] Check Wi-Fi and Mobile Data\n- [ ] Finish",
+    )
+    old_h = subgoal_hash("Check Wi-Fi")
+    new_h = subgoal_hash("Check Wi-Fi and Mobile Data")
+    assert json.loads(chain_path.read_text(encoding="utf-8")) == {old_h: new_h}
+
+    # 5. Reverse rename B -> A does not introduce a cycle.
+    record_subgoal_hash_chain(
+        tmp_path,
+        "- [/] Check Wi-Fi and Mobile Data\n- [ ] Finish",
+        "- [/] Check Wi-Fi\n- [ ] Finish",
+    )
+    assert json.loads(chain_path.read_text(encoding="utf-8")) == {old_h: new_h}
+    assert get_all_subgoal_aliases(new_h, tmp_path) == {old_h, new_h}

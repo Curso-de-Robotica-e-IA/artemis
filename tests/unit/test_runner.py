@@ -89,6 +89,7 @@ def test_artemis_runner_timeout_configurations(monkeypatch):
     monkeypatch.setenv("ARTEMIS_TASK_TIMEOUT", "1200")
     # Reload settings default or pass unset
     from artemis.runner import _parse_runner_timeout
+
     assert _parse_runner_timeout(1200) == 1200.0
     assert _parse_runner_timeout("unlimited") is None
     assert _parse_runner_timeout("0") is None

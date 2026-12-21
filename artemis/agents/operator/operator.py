@@ -23,6 +23,7 @@ from artemis.core.tool_failure import is_tool_failure
 from artemis.context import ArtemisContext
 from artemis.data_engine.trace import (
     TraceSpan,
+    smart_serialize,
     trace,
     trace_langchain_tool,
 )
@@ -621,7 +622,7 @@ class OperatorNode:
                     if tool_to_run:
                         args = dict(tc["args"])
                         span = TraceSpan(name=tool_name, trace_type="tool", ctx=self.ctx)
-                        span.payload = {"args": args}
+                        span.payload = {"args": {k: smart_serialize(v) for k, v in args.items()}}
 
                         with span:
                             try:
@@ -637,6 +638,7 @@ class OperatorNode:
                                     args=args,
                                     tool_call_id=tc["id"],
                                     state=state,
+                                    record_trace=False,
                                 )
 
                                 content = get_tool_result_content(result_obj)

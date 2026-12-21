@@ -404,67 +404,89 @@ def format_list_notes_failure(error: str) -> str:
     return ToolFailure(f"Failed to list notes: {error}")
 
 
+def _would_create_cycle(chain: dict[str, str], old_key: str, new_key: str) -> bool:
+    """Return True if adding ``old_key -> new_key`` creates a cycle in ``chain``."""
+    cur = new_key
+    visited: set[str] = {old_key}
+    while True:
+        if cur in visited:
+            return True
+        if cur not in chain:
+            return False
+        visited.add(cur)
+        cur = chain[cur]
+
+
 def record_subgoal_hash_chain(
     base_dir: str | Path, content_before: str, content_after: str
 ) -> None:
-    """Detects if the active subgoal was renamed/changed, and records it in the subgoal_hash_chain.json."""
+    """Record strict 1-to-1 top-level milestone renames in ``subgoal_hash_chain.json``."""
     if not content_before or not content_after:
         return
 
-    # Helper to get the active subgoal hash from task_plan string.
-    # Parsing goes through the plan-grammar single source; the hash is
-    # ``PlanItem.key`` (= ``plan_grammar.subgoal_hash``, md5 of the stripped
-    # subgoal text) -- byte-identical to the historical inline md5, so anchors
-    # already persisted in subgoal_hash_chain.json stay valid.
-    def get_active_hash(task_plan: str) -> str | None:
+    try:
+        before = parse_plan(content_before)
+        after = parse_plan(content_after)
+    except Exception as exc:
+        logger.warning(f"Failed to parse task plans for subgoal rename tracking: {exc}")
+        return
+
+    # Track strictly top-level milestones so nested sub-items and phase
+    # transitions never pollute the alias chain. Each key is plan_grammar's
+    # md5 hash of the stripped milestone text.
+    before_keys = [item.key for item in before.top_level]
+    after_keys = [item.key for item in after.top_level]
+    before_key_set = set(before_keys)
+    after_key_set = set(after_keys)
+
+    renames: list[tuple[str, str]] = []
+    matcher = difflib.SequenceMatcher(a=before_keys, b=after_keys, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag != "replace" or (i2 - i1) != 1 or (j2 - j1) != 1:
+            continue
+        old_key = before_keys[i1]
+        new_key = after_keys[j1]
+        if old_key != new_key and old_key not in after_key_set and new_key not in before_key_set:
+            renames.append((old_key, new_key))
+
+    if not renames:
+        return
+
+    notes_dir = Path(base_dir) / "notes"
+    notes_dir.mkdir(parents=True, exist_ok=True)
+    chain_path = notes_dir / "subgoal_hash_chain.json"
+
+    chain: dict[str, str] = {}
+    if chain_path.exists():
         try:
-            snapshot = parse_plan(task_plan)
-            # Last active [/] item wins (its own key, not the parent's) --
-            # matches the historical reversed-scan behavior of this helper.
-            item = snapshot.last_active()
-            if item is None:
-                # Fallback to the first pending [ ] item if no [/].
-                item = next((i for i in snapshot.items if i.is_pending), None)
-            return item.key if item is not None else None
-        except Exception as exc:
-            # A failure here is unexpected and silently disables subgoal
-            # rename tracking.
-            logger.warning("Failed to compute active subgoal hash: %s", exc)
-        return None
-
-    old_active = get_active_hash(content_before)
-    new_active = get_active_hash(content_after)
-
-    if old_active and new_active and old_active != new_active:
-        notes_dir = Path(base_dir) / "notes"
-        notes_dir.mkdir(parents=True, exist_ok=True)
-        chain_path = notes_dir / "subgoal_hash_chain.json"
-
-        chain = {}
-        if chain_path.exists():
-            try:
-                chain = json.loads(chain_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                logger.warning(
-                    "Failed to load subgoal hash chain %s (starting a fresh"
-                    " chain; previous rename history is lost): %s",
-                    chain_path,
-                    exc,
-                )
-
-        # Record mapping: old -> new
-        chain[old_active] = new_active
-
-        try:
-            chain_path.write_text(
-                json.dumps(chain, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
-        except OSError as exc:
+            loaded = json.loads(chain_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                chain = loaded
+        except (OSError, ValueError) as exc:
             logger.warning(
-                "Failed to persist subgoal hash chain to %s (rename %s -> %s not recorded): %s",
-                chain_path,
-                old_active,
-                new_active,
-                exc,
+                f"Failed to load subgoal hash chain {chain_path} (starting a fresh"
+                f" chain; previous rename history is lost): {exc}"
             )
+
+    changed = False
+    for old_key, new_key in renames:
+        if _would_create_cycle(chain, old_key, new_key):
+            logger.debug(f"Skipping cyclic subgoal hash chain edge {old_key} -> {new_key}")
+            continue
+        if chain.get(old_key) != new_key:
+            chain[old_key] = new_key
+            changed = True
+
+    if not changed:
+        return
+
+    try:
+        chain_path.write_text(
+            json.dumps(chain, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        logger.warning(
+            f"Failed to persist subgoal hash chain to {chain_path} "
+            f"(renames {renames} not recorded): {exc}"
+        )

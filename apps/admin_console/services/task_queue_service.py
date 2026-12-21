@@ -505,7 +505,7 @@ class TaskQueueService:
             sys.executable,
             "-m",
             "artemis.main",
-            goal,
+            "run",
             "--profile",
             profile,
             "--test-name",
@@ -533,6 +533,7 @@ class TaskQueueService:
         else:
             env.pop("ADB_DEVICE_SERIAL", None)
             env.pop("ARTEMIS_DEVICE_ID", None)
+        cmd.extend(["--", goal])
         return cmd, env
 
     @classmethod

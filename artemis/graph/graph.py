@@ -200,8 +200,10 @@ async def execution_check_node(state: State, ctx: ArtemisContext):
             planner_result = await awaited_planner_task
             ctx.planner_task = None
 
-            flagged = bool(planner_result and planner_result.get("status") == "failed")
-            if flagged:
+            planner_status = (
+                planner_result.get("status") if isinstance(planner_result, dict) else None
+            )
+            if planner_status == "failed":
                 # Advisory outcome: the plan change stays applied and the
                 # turn's actions run. The Operator only receives the concern
                 # and its reason through operator_feedback — the one feedback
@@ -217,6 +219,12 @@ async def execution_check_node(state: State, ctx: ArtemisContext):
                     " correct the plan only if you agree."
                 )
                 turn_metadata["planner_flagged"] = True
+            elif planner_status == "error":
+                logger.warning(
+                    "Planner validation errored (advisory skipped): "
+                    f"{planner_result.get('feedback')}"
+                )
+                turn_metadata["planner_validation_error"] = True
             else:
                 logger.info("Planner validation approved the task plan changes.")
 

@@ -152,5 +152,7 @@ def test_offline_reader_resolves_suffixed_base_dir_when_stub_exists(recorded):
     stub_dir.mkdir(exist_ok=True)
     (stub_dir / "stdout.log").write_text("log", encoding="utf-8")
 
-    reader = OfflineHistoryReader(recorded.db_path, recorded.global_base_dir, recorded.current_session_id)
+    reader = OfflineHistoryReader(
+        recorded.db_path, recorded.global_base_dir, recorded.current_session_id
+    )
     assert reader.base_dir == real_target

@@ -503,14 +503,37 @@ def crop_and_annotate_target(
     return out_buf.getvalue()
 
 
-def _resolve_coordinates(coord: Any, width: int, height: int) -> tuple[int, int] | None:
+def _resolve_coordinates(
+    coord: Any,
+    width: int,
+    height: int,
+    coordinate_space: str | None = None,
+) -> tuple[int, int] | None:
     """Helper to safely parse coordinates into pixel space."""
     if not isinstance(coord, (list, tuple)) or len(coord) < 2:
         return None
     try:
-        x, y = float(coord[0]), float(coord[1])
-        # If coordinates are normalized (0.0 <= x <= 1.0)
-        if 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0:
+        raw_x, raw_y = coord[0], coord[1]
+        x, y = float(raw_x), float(raw_y)
+        space = str(coordinate_space).strip().lower() if coordinate_space else None
+        if space == "pixel":
+            px = int(round(x))
+            py = int(round(y))
+        elif space == "normalized":
+            is_unit_float = (
+                isinstance(raw_x, float)
+                and isinstance(raw_y, float)
+                and 0.0 <= x <= 1.0
+                and 0.0 <= y <= 1.0
+            )
+            if is_unit_float:
+                px = int(round(x * width))
+                py = int(round(y * height))
+            else:
+                px = int(round(x * width / 1000.0))
+                py = int(round(y * height / 1000.0))
+        elif 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0:
+            # If coordinates are normalized (0.0 <= x <= 1.0)
             px = int(round(x * width))
             py = int(round(y * height))
         elif 0 <= x <= 1000 and 0 <= y <= 1000 and (width > 1000 or height > 1000):
@@ -554,7 +577,9 @@ def draw_action_overlay_on_image(
         if img.mode in ("RGBA", "P"):
             img = img.convert("RGB")
         width, height = img.size
-        draw = ImageDraw.Draw(img)
+        # Pass "RGBA" so alpha tuples composite onto the RGB base image instead
+        # of painting opaque solid fills.
+        draw = ImageDraw.Draw(img, "RGBA")
 
         # Scale indicator sizes dynamically based on screen resolution
         base_dim = min(width, height)
@@ -562,6 +587,7 @@ def draw_action_overlay_on_image(
         line_width = max(4, int(base_dim * 0.006))
 
         action = (action_name or "").lower()
+        raw_coord_space = action_args.get("coordinate_space")
 
         # 1. Single Click / Tap / Drop
         if action in (
@@ -575,45 +601,59 @@ def draw_action_overlay_on_image(
             "release_drag_and_hold",
             "drop",
         ):
-            coord = (
-                action_args.get("target")
-                or action_args.get("coordinates")
-                or action_args.get("point")
-            )
-            pt = _resolve_coordinates(coord, width, height)
+            if action_args.get("normalized_coordinates"):
+                coord = action_args["normalized_coordinates"]
+                coord_space = "normalized"
+            else:
+                coord = (
+                    action_args.get("target")
+                    or action_args.get("coordinates")
+                    or action_args.get("point")
+                )
+                coord_space = raw_coord_space
+            pt = _resolve_coordinates(coord, width, height, coordinate_space=coord_space)
             if pt:
                 x, y = pt
-                # Outer white aura
+                # Hollow high-contrast ring with subtle interior tint so short
+                # labels beneath the tap point (e.g. "Done", "Wi-Fi") stay readable.
+                outer_r = int(dot_radius * 1.18)
                 draw.ellipse(
-                    [
-                        x - dot_radius * 1.5,
-                        y - dot_radius * 1.5,
-                        x + dot_radius * 1.5,
-                        y + dot_radius * 1.5,
-                    ],
-                    outline="white",
+                    [x - outer_r, y - outer_r, x + outer_r, y + outer_r],
+                    outline=(255, 255, 255, 225),
                     width=line_width + 2,
                 )
-                # Red ripple circle
                 draw.ellipse(
                     [x - dot_radius, y - dot_radius, x + dot_radius, y + dot_radius],
-                    fill="red",
-                    outline="white",
+                    fill=(255, 0, 0, 28),
+                    outline=(255, 0, 0, 240),
                     width=line_width,
                 )
-                # Crosshair
-                cross_len = int(dot_radius * 1.8)
-                draw.line([(x - cross_len, y), (x + cross_len, y)], fill="white", width=line_width)
-                draw.line([(x, y - cross_len), (x, y + cross_len)], fill="white", width=line_width)
+                # Four short outer ticks only (leaving the center < 0.85*r clear).
+                tick_inner = dot_radius
+                tick_outer = int(dot_radius * 1.45)
+                ticks = (
+                    [(x - tick_outer, y), (x - tick_inner, y)],
+                    [(x + tick_inner, y), (x + tick_outer, y)],
+                    [(x, y - tick_outer), (x, y - tick_inner)],
+                    [(x, y + tick_inner), (x, y + tick_outer)],
+                )
+                for seg in ticks:
+                    draw.line(seg, fill=(255, 255, 255, 225), width=line_width + 2)
+                    draw.line(seg, fill=(255, 0, 0, 240), width=line_width)
 
         # 2. Click Sequence
         elif action in ("click_sequence", "tap_sequence"):
-            sequence = (
-                action_args.get("sequence")
-                or action_args.get("targets")
-                or action_args.get("coordinates")
-                or []
-            )
+            if action_args.get("normalized_sequence"):
+                sequence = action_args["normalized_sequence"]
+                seq_coord_space = "normalized"
+            else:
+                sequence = (
+                    action_args.get("sequence")
+                    or action_args.get("targets")
+                    or action_args.get("coordinates")
+                    or []
+                )
+                seq_coord_space = raw_coord_space
             if isinstance(sequence, str):
                 sequence_str = sequence.strip()
                 try:
@@ -633,7 +673,9 @@ def draw_action_overlay_on_image(
             if isinstance(sequence, list):
                 pts = []
                 for coord in sequence:
-                    pt = _resolve_coordinates(coord, width, height)
+                    pt = _resolve_coordinates(
+                        coord, width, height, coordinate_space=seq_coord_space
+                    )
                     if pt:
                         pts.append(pt)
 
@@ -699,8 +741,22 @@ def draw_action_overlay_on_image(
             start_pt, end_pt = None, None
 
             if kind == "coords" and isinstance(target, list) and len(target) == 4:
-                start_pt = _resolve_coordinates(target[:2], width, height)
-                end_pt = _resolve_coordinates(target[2:], width, height)
+                swipe_coord_space = (
+                    "normalized"
+                    if (
+                        not action_args.get("start")
+                        and not action_args.get("end")
+                        and not action_args.get("coordinates")
+                        and action_args.get("normalized_coordinates")
+                    )
+                    else raw_coord_space
+                )
+                start_pt = _resolve_coordinates(
+                    target[:2], width, height, coordinate_space=swipe_coord_space
+                )
+                end_pt = _resolve_coordinates(
+                    target[2:], width, height, coordinate_space=swipe_coord_space
+                )
             elif kind == "direction" and isinstance(target, str):
                 direction = target.lower()
                 cx, cy = width // 2, height // 2
@@ -752,9 +808,14 @@ def draw_action_overlay_on_image(
 
         # 4. Input Text
         elif action in ("input_text", "type"):
-            coord = action_args.get("target") or action_args.get("coordinates")
+            if action_args.get("normalized_coordinates"):
+                coord = action_args["normalized_coordinates"]
+                input_coord_space = "normalized"
+            else:
+                coord = action_args.get("target") or action_args.get("coordinates")
+                input_coord_space = raw_coord_space
             if coord:
-                pt = _resolve_coordinates(coord, width, height)
+                pt = _resolve_coordinates(coord, width, height, coordinate_space=input_coord_space)
                 if pt:
                     x, y = pt
                     box_w = max(60, int(base_dim * 0.15))
@@ -801,6 +862,10 @@ def overlay_action_on_screenshot(image_bytes: bytes, action_obj: Any) -> bytes |
         "sequence",
         "targets",
         "normalized_coordinates",
+        "normalized_sequence",
+        "coordinate_space",
+        "start",
+        "end",
     ):
         if key in action and key not in action_args:
             action_args[key] = action[key]

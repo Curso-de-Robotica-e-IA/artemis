@@ -481,4 +481,3 @@ def test_long_press_forwards_duration_spellings_and_validates():
 
     with pytest.raises(_ArgError, match="duration_ms"):
         executor._translate("long_press", {"target": 1, "duration": 0}, _indexed_state())
-

@@ -1013,9 +1013,7 @@ EXCEPTION_PREFIXES: dict[str, str] = {
 }
 
 #: Only device actions permitted while a ``drag_and_hold`` touch remains pressed.
-HOLD_ALLOWED_DEVICE_ACTIONS: frozenset[str] = frozenset(
-    {"drag_and_hold", "release_drag_and_hold"}
-)
+HOLD_ALLOWED_DEVICE_ACTIONS: frozenset[str] = frozenset({"drag_and_hold", "release_drag_and_hold"})
 
 
 def active_hold_lock_message(action: str) -> str:

@@ -28,6 +28,7 @@ from artemis.config.paths import (
     get_app_dir,
     get_ipc_port_file,
     get_ls_address_file,
+    get_server_info_file,
     get_temp_dir,
     is_source_checkout,
 )
@@ -35,9 +36,38 @@ from third_party.mobile_use.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+_IPC_HTTP_PROBE_COOLDOWN_S = 60.0
+_last_ipc_http_probe_failed_at: float | None = None
+
+
+def _resolve_admin_status_url() -> str:
+    """Resolve the local admin console status URL from server metadata (fallback port 8000)."""
+    import json
+
+    host = "127.0.0.1"
+    port = 8000
+    info_file = get_server_info_file()
+    if info_file.exists():
+        try:
+            data = json.loads(info_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                raw_host = str(data.get("host") or "").strip()
+                if raw_host and raw_host not in ("0.0.0.0", "::", "[::]"):
+                    host = raw_host
+                raw_port = data.get("port")
+                if raw_port is not None and str(raw_port).isdigit():
+                    parsed_port = int(str(raw_port))
+                    if 1 <= parsed_port <= 65535:
+                        port = parsed_port
+        except (OSError, ValueError):
+            pass
+    return f"http://{host}:{port}/api/status"
+
 
 def read_ipc_port() -> int | None:
     """Read the active ARTEMIS IPC port from environment, state files, or local server API."""
+    global _last_ipc_http_probe_failed_at
+
     env_port = os.getenv(ENV_ARTEMIS_IPC_PORT)
     if env_port and env_port.strip().isdigit():
         return int(env_port.strip())
@@ -55,29 +85,40 @@ def read_ipc_port() -> int | None:
             except (OSError, ValueError):
                 pass
 
-    # Dynamic fallback: check local admin console status endpoint
+    # Dynamic fallback: check local admin console status endpoint (with negative cooldown)
+    now = time.monotonic()
+    if (
+        _last_ipc_http_probe_failed_at is not None
+        and (now - _last_ipc_http_probe_failed_at) < _IPC_HTTP_PROBE_COOLDOWN_S
+    ):
+        return None
+
     try:
-        import urllib.request
         import json
+        import urllib.request
 
         req = urllib.request.Request(
-            "http://127.0.0.1:8000/api/status",
+            _resolve_admin_status_url(),
             headers={"User-Agent": "Artemis-IPC-Discovery"},
         )
         with urllib.request.urlopen(req, timeout=0.2) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read().decode("utf-8"))
-                ipc_port = data.get("ipc_port")
+                ipc_port = data.get("ipc_port") if isinstance(data, dict) else None
                 if ipc_port and str(ipc_port).isdigit():
+                    _last_ipc_http_probe_failed_at = None
                     return int(ipc_port)
-    except Exception as exc:
-        logger.debug(f"IPC port discovery via admin console status skipped: {exc}", exc_info=True)
+    except (OSError, ValueError) as exc:
+        logger.debug(f"IPC port discovery via admin console status skipped: {exc}")
 
+    _last_ipc_http_probe_failed_at = now
     return None
 
 
 def write_ipc_port(port: int) -> Path:
     """Save active IPC port to environment and temporary synchronization file."""
+    global _last_ipc_http_probe_failed_at
+    _last_ipc_http_probe_failed_at = None
     os.environ[ENV_ARTEMIS_IPC_PORT] = str(port)
     port_file = get_ipc_port_file()
     all_targets = [
@@ -98,6 +139,8 @@ def write_ipc_port(port: int) -> Path:
 
 def clear_ipc_port() -> None:
     """Remove IPC port synchronization state from the process and filesystem."""
+    global _last_ipc_http_probe_failed_at
+    _last_ipc_http_probe_failed_at = None
     os.environ.pop(ENV_ARTEMIS_IPC_PORT, None)
     all_targets = [
         get_ipc_port_file(),

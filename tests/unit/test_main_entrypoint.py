@@ -82,3 +82,36 @@ def test_cli_doctor_dispatches_doctor_not_run(monkeypatch):
     monkeypatch.setattr(legacy_main.sys, "argv", ["artemis", "open settings"])
     legacy_main.cli()
     assert calls[-1] == ["artemis", "run", "open settings"]
+
+
+@pytest.mark.asyncio
+async def test_execute_task_restores_session_env_even_on_exception(monkeypatch):
+    """Consecutive execute_task calls in one Python process never leak ARTEMIS_SESSION_ID."""
+    import os
+    from unittest.mock import AsyncMock
+
+    from artemis.interfaces.cli.commands import run as run_cmd
+
+    monkeypatch.delenv("ARTEMIS_SESSION_ID", raising=False)
+    monkeypatch.delenv("ARTEMIS_TASK_INGRESS", raising=False)
+
+    seen_sids: list[str | None] = []
+
+    async def _fake_run_automation(_config, _goal, session_id=None, **_kwargs):
+        seen_sids.append(os.environ.get("ARTEMIS_SESSION_ID"))
+        if session_id == "boom-sid":
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(run_cmd, "run_automation", AsyncMock(side_effect=_fake_run_automation))
+    monkeypatch.setattr(run_cmd, "publish_startup_progress", lambda *a, **kw: None)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await run_cmd.execute_task("First task", session_id="boom-sid", device_serial="dev-1")
+
+    assert os.environ.get("ARTEMIS_SESSION_ID") is None
+    assert os.environ.get("ARTEMIS_TASK_INGRESS") is None
+
+    await run_cmd.execute_task("Second task", session_id=None, device_serial="dev-1")
+    assert seen_sids == ["boom-sid", None]
+    assert os.environ.get("ARTEMIS_SESSION_ID") is None
+    assert os.environ.get("ARTEMIS_TASK_INGRESS") is None

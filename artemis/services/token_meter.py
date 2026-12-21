@@ -87,8 +87,7 @@ def resolve_operator_context_window(
     """
     if isinstance(device_info, dict):
         w = _int_val(
-            device_info.get("context_window")
-            or device_info.get("operator_context_window_tokens")
+            device_info.get("context_window") or device_info.get("operator_context_window_tokens")
         )
         if w > 0:
             return w
@@ -136,7 +135,9 @@ def resolve_operator_context_window(
     active_model = str(model or cfg_model or "").strip().lower()
 
     if active_provider in ("google", "vertexai", "vertex_ai") or "gemini" in active_model:
-        if "pro" in active_model and ("1.5" in active_model or "2.0" in active_model or "2.5" in active_model):
+        if "pro" in active_model and (
+            "1.5" in active_model or "2.0" in active_model or "2.5" in active_model
+        ):
             return 2_000_000
         return OPERATOR_CONTEXT_WINDOW_TOKENS
 

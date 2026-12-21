@@ -64,10 +64,13 @@ async def test_planner_validation():
 
 def test_planner_validation_node_defaults_to_lightweight_judge():
     """Unconfigured planner_validation resolves to the same flash-lite default
-    as the pixel safety net (cheap, temperature 0)."""
-    from artemis.config import get_default_llm_config
+    as the pixel safety net (cheap, temperature 0) using bundled defaults."""
+    from artemis.config.llm import LLMConfig, _expand_default_into_nodes
+    from third_party.mobile_use.utils.file import load_jsonc
 
-    llm_cfg = get_default_llm_config()
+    bundled_cfg = Path(__file__).resolve().parents[2] / "artemis/resources/config/artemis.jsonc"
+    with open(bundled_cfg, encoding="utf-8") as f:
+        llm_cfg = LLMConfig.model_validate(_expand_default_into_nodes(load_jsonc(f)))
     node = llm_cfg.get_agent("planner_validation")
     safety_net = llm_cfg.get_agent("validator_pixel_safety_net")
     assert node.model == safety_net.model

@@ -314,9 +314,7 @@ class HttpTouchActuator(AdbActuator):
         )
         if res.ok:
             if target is not None:
-                object.__setattr__(
-                    res, "normalized_coordinates", [int(target[0]), int(target[1])]
-                )
+                object.__setattr__(res, "normalized_coordinates", [int(target[0]), int(target[1])])
             object.__setattr__(res, "duration_ms", duration_ms)
         return res
 

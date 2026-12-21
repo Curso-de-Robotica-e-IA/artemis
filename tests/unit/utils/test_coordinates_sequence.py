@@ -103,3 +103,122 @@ def test_draw_action_overlay_click_sequence():
 
     res_img = Image.open(io.BytesIO(annotated_bytes))
     assert res_img.size == (1080, 2400)
+
+
+def test_smart_swipe_leaf_target_in_flat_hierarchy_falls_back_to_screen():
+    """Leaf TextView (135px) in flat hierarchy with no scrollable node uses full screen."""
+    from artemis.utils.coordinates import (
+        compute_smart_swipe_coordinates,
+        resolve_scrollable_container_bounds,
+    )
+
+    flat_hierarchy = [
+        {
+            "class": "android.widget.TextView",
+            "text": "Silent",
+            "scrollable": False,
+            "bounds": [56, 1254, 223, 1389],
+        },
+        {
+            "class": "android.widget.FrameLayout",
+            "scrollable": False,
+            "bounds": [0, 0, 1220, 2712],
+        },
+    ]
+    indexed = [flat_hierarchy[0]]
+    bounds = resolve_scrollable_container_bounds(
+        target=1,
+        indexed_elements=indexed,
+        ui_hierarchy=flat_hierarchy,
+        screen_width=1220,
+        screen_height=2712,
+        direction="up",
+    )
+    assert bounds == [0, 0, 1220, 2712]
+    _sx, sy, _ex, ey, _dur = compute_smart_swipe_coordinates(
+        "up",
+        target=1,
+        indexed_elements=indexed,
+        ui_hierarchy=flat_hierarchy,
+        width=1220,
+        height=2712,
+    )
+    assert abs(sy - ey) > 900
+
+
+def test_smart_swipe_flat_hierarchy_finds_enclosing_scrollable_container():
+    """Flat hierarchy (helper backend without children) resolves enclosing RecyclerView."""
+    from artemis.utils.coordinates import resolve_scrollable_container_bounds
+
+    flat_hierarchy = [
+        {
+            "class": "androidx.recyclerview.widget.RecyclerView",
+            "scrollable": True,
+            "bounds": [0, 300, 1220, 2400],
+        },
+        {
+            "class": "android.widget.TextView",
+            "text": "Row item",
+            "scrollable": False,
+            "bounds": [56, 1254, 223, 1389],
+        },
+    ]
+    indexed = [flat_hierarchy[1]]
+    bounds = resolve_scrollable_container_bounds(
+        target=1,
+        indexed_elements=indexed,
+        ui_hierarchy=flat_hierarchy,
+        screen_width=1220,
+        screen_height=2712,
+        direction="up",
+    )
+    assert bounds == [0, 300, 1220, 2400]
+
+
+def test_smart_swipe_indexed_elements_only_respects_scrollable_flag():
+    """FlashRunner path (ui_hierarchy=None) detects scrollable android.view.View elements."""
+    from artemis.utils.coordinates import resolve_scrollable_container_bounds
+
+    indexed = [
+        {
+            "class": "android.view.View",
+            "scrollable": True,
+            "bounds": [0, 400, 1080, 2000],
+        },
+        {
+            "class": "android.widget.TextView",
+            "scrollable": False,
+            "bounds": [100, 600, 500, 720],
+        },
+    ]
+    bounds = resolve_scrollable_container_bounds(
+        target=2,
+        indexed_elements=indexed,
+        ui_hierarchy=None,
+        screen_width=1080,
+        screen_height=2400,
+        direction="up",
+    )
+    assert bounds == [0, 400, 1080, 2000]
+
+
+def test_smart_swipe_horizontal_chip_bar_preserved():
+    """Short horizontal scrollable bar (h=110px < 15%) stays valid for left/right swipes."""
+    from artemis.utils.coordinates import resolve_scrollable_container_bounds
+
+    indexed = [
+        {
+            "class": "android.widget.HorizontalScrollView",
+            "scrollable": True,
+            "bounds": [0, 200, 1080, 310],
+        },
+    ]
+    bounds = resolve_scrollable_container_bounds(
+        target=1,
+        indexed_elements=indexed,
+        ui_hierarchy=indexed,
+        screen_width=1080,
+        screen_height=2400,
+        direction="left",
+    )
+    assert bounds == [0, 200, 1080, 310]

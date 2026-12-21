@@ -261,7 +261,11 @@ class AndroidAdbDriver(BaseDeviceDriver):
             else base64.b64decode(clean_b64)
         )
 
-        if not current_activity or current_activity.startswith("android.widget.") or current_activity.startswith("android.view."):
+        if (
+            not current_activity
+            or current_activity.startswith("android.widget.")
+            or current_activity.startswith("android.view.")
+        ):
             try:
                 if hasattr(self.device, "app_current"):
                     app_info = await asyncio.to_thread(self.device.app_current)
@@ -424,9 +428,7 @@ class AndroidAdbDriver(BaseDeviceDriver):
             if hold_ms > 0:
                 parts.append(f"sleep {hold_ms / 1000.0:.3f}")
             if (end_x, end_y) != (start_x, start_y):
-                parts.extend(
-                    self._build_move_commands(start_x, start_y, end_x, end_y, duration_ms)
-                )
+                parts.extend(self._build_move_commands(start_x, start_y, end_x, end_y, duration_ms))
             else:
                 parts.append(f"input motionevent MOVE {end_x} {end_y}")
         else:

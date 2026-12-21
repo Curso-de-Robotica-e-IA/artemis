@@ -31,8 +31,10 @@ def publish_startup_progress(
     resolved_session_id = (
         session_id or os.getenv("ARTEMIS_SESSION_ID") or os.getenv("ARTEMIS_CLOUD_SESSION_ID")
     )
+    if not resolved_session_id:
+        return
     ipc_port = read_ipc_port()
-    if not resolved_session_id or not ipc_port:
+    if not ipc_port:
         return
 
     event_data = {

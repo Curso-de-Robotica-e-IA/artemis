@@ -1113,16 +1113,12 @@ def get_image_max_dim_state(
     parsed_config: dict[str, Any] | None = None,
     config_path: str | None = None,
 ) -> dict[str, Any]:
-    """Return active screenshot max dimension state without mutating config files."""
-    cfg = parsed_config if isinstance(parsed_config, dict) else _load_active_artemis_jsonc()
-    configured = extract_image_max_dim_from_config(cfg)
-    if configured is not None:
-        return {
-            "image_max_dim": configured,
-            "source": "artemis.jsonc",
-            "config_path": config_path or "config/artemis.jsonc",
-        }
+    """Return active screenshot max dimension state without mutating config files.
 
+    Mirrors ``resolve_image_max_dim()`` precedence so the UI reports the value
+    actually used for LLM payloads: explicitly set env vars win first, then
+    ``agent.image_max_dim`` from ``artemis.jsonc``, then the built-in default.
+    """
     for env_key in ("ARTEMIS_IMAGE_MAX_DIM", "IMAGE_MAX_DIM", "ARTEMIS_SCREENSHOT_MAX_DIM"):
         env_parsed = parse_image_max_dim(os.getenv(env_key))
         if env_parsed is not None:
@@ -1131,6 +1127,15 @@ def get_image_max_dim_state(
                 "source": f"env:{env_key}",
                 "config_path": config_path or "config/artemis.jsonc",
             }
+
+    cfg = parsed_config if isinstance(parsed_config, dict) else _load_active_artemis_jsonc()
+    configured = extract_image_max_dim_from_config(cfg)
+    if configured is not None:
+        return {
+            "image_max_dim": configured,
+            "source": "artemis.jsonc",
+            "config_path": config_path or "config/artemis.jsonc",
+        }
 
     return {
         "image_max_dim": DEFAULT_IMAGE_MAX_DIM,
