@@ -559,11 +559,13 @@ async def test_image_resolution_endpoints_update_jsonc_and_apply_dynamically(
         res_env = await ac.get("/api/system/model-config-env")
         assert res_env.status_code == 200
         assert res_env.json()["image_max_dim"] == 1280
+        assert res_env.json()["image_max_dim_source"] == "artemis.jsonc"
 
         res_720 = await ac.post("/api/system/image-resolution", json={"image_max_dim": 720})
         assert res_720.status_code == 200
         assert res_720.json()["image_max_dim"] == 720
         assert res_720.json()["model_config_env"]["image_max_dim"] == 720
+        assert res_720.json()["model_config_env"]["image_max_dim_source"] == "artemis.jsonc"
 
         encoded_720 = encode_image_for_llm(raw_bytes)
         with Image.open(io.BytesIO(base64.b64decode(encoded_720))) as im:
@@ -591,3 +593,46 @@ async def test_image_resolution_endpoints_update_jsonc_and_apply_dynamically(
         if line.lstrip().startswith("//"):
             assert line in final_text
     assert '"image_max_dim": 0' in final_text
+
+
+@pytest.mark.asyncio
+async def test_image_resolution_locked_when_env_override_set(tmp_path: Path, monkeypatch):
+    """When an image max dim env var is set, API reports the source and rejects edits with 409."""
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from apps.admin_console.routers import system as system_router
+    from apps.admin_console.services import custom_model_service
+
+    app = FastAPI()
+    app.include_router(system_router.router)
+
+    cfg_file = tmp_path / "artemis.jsonc"
+    bundled = Path("artemis/resources/config/artemis.jsonc")
+    original_text = bundled.read_text(encoding="utf-8")
+    cfg_file.write_text(original_text, encoding="utf-8")
+
+    monkeypatch.setattr(
+        custom_model_service, "resolve_writable_artemis_config_path", lambda: cfg_file
+    )
+    monkeypatch.setattr(custom_model_service, "get_config_path", lambda *a, **kw: cfg_file)
+    monkeypatch.setattr("artemis.config.paths.get_config_path", lambda *a, **kw: cfg_file)
+    monkeypatch.setenv("ARTEMIS_IMAGE_MAX_DIM", "1024")
+    monkeypatch.delenv("IMAGE_MAX_DIM", raising=False)
+    monkeypatch.delenv("ARTEMIS_SCREENSHOT_MAX_DIM", raising=False)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as ac:
+        res_get = await ac.get("/api/system/image-resolution")
+        assert res_get.status_code == 200
+        assert res_get.json()["image_max_dim"] == 1024
+        assert res_get.json()["source"] == "env:ARTEMIS_IMAGE_MAX_DIM"
+
+        res_env = await ac.get("/api/system/model-config-env")
+        assert res_env.status_code == 200
+        assert res_env.json()["image_max_dim"] == 1024
+        assert res_env.json()["image_max_dim_source"] == "env:ARTEMIS_IMAGE_MAX_DIM"
+
+        res_post = await ac.post("/api/system/image-resolution", json={"image_max_dim": 720})
+        assert res_post.status_code == 409
+        assert "ARTEMIS_IMAGE_MAX_DIM" in res_post.json()["detail"]
+
+    assert cfg_file.read_text(encoding="utf-8") == original_text

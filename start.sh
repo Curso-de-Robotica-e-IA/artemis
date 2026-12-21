@@ -403,6 +403,235 @@ else
 fi
 echo ""
 
+# Helper: read a config value from the process environment first, then .env (matching start.ps1)
+get_config_value() {
+    local name="$1"
+    local default_val="${2:-}"
+    local env_file="${SCRIPT_DIR}/.env"
+    local py_bin="python3"
+    if [ -x "${SCRIPT_DIR}/.venv/bin/python" ]; then
+        py_bin="${SCRIPT_DIR}/.venv/bin/python"
+    fi
+    "${py_bin}" - "${name}" "${default_val}" "${env_file}" <<'PY'
+import os
+import re
+import sys
+
+name, default_val, env_file = sys.argv[1], sys.argv[2], sys.argv[3]
+env_val = os.environ.get(name)
+if env_val is not None and env_val.strip():
+    print(env_val.strip())
+    raise SystemExit(0)
+
+found = None
+if os.path.isfile(env_file):
+    pattern = re.compile(rf"^\s*(?:export\s+)?{re.escape(name)}\s*=\s*(.*)$")
+    quoted_re = re.compile(r"""^(['"])(.*?)\1(?:\s+#.*)?$""")
+    try:
+        with open(env_file, encoding="utf-8") as f:
+            for line in f:
+                trimmed = line.strip()
+                if not trimmed or trimmed.startswith("#"):
+                    continue
+                match = pattern.match(trimmed)
+                if match:
+                    val = match.group(1).strip()
+                    qmatch = quoted_re.match(val)
+                    if qmatch:
+                        found = qmatch.group(2).strip()
+                    else:
+                        found = re.sub(r"\s+#.*$", "", val).strip()
+    except OSError:
+        pass
+
+print(found if found else default_val)
+PY
+}
+
+# Helper: probe <base_url>/health for {"status": "ok"} or {"ok": true}
+is_touch_api_available() {
+    local base_url="$1"
+    local timeout_sec="${2:-3}"
+    local py_bin="python3"
+    if [ -x "${SCRIPT_DIR}/.venv/bin/python" ]; then
+        py_bin="${SCRIPT_DIR}/.venv/bin/python"
+    fi
+    "${py_bin}" - "${base_url}" "${timeout_sec}" <<'PY'
+import json
+import sys
+import urllib.error
+import urllib.request
+
+base_url = sys.argv[1].rstrip("/")
+timeout_sec = float(sys.argv[2])
+health_url = f"{base_url}/health"
+
+try:
+    with urllib.request.urlopen(health_url, timeout=timeout_sec) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+except (OSError, ValueError, urllib.error.URLError):
+    raise SystemExit(1)
+
+if not isinstance(data, dict):
+    raise SystemExit(1)
+
+status_val = data.get("status")
+if status_val is not None:
+    raise SystemExit(0 if str(status_val).lower() == "ok" else 1)
+
+ok_val = data.get("ok")
+if ok_val is not None:
+    raise SystemExit(0 if bool(ok_val) else 1)
+
+raise SystemExit(1)
+PY
+}
+
+# Helper: ensure local HTTP Touch API is running when ARTEMIS_ACTUATOR_BACKEND=http (mirrors start.ps1)
+ensure_touch_api_server() {
+    local py_bin="python3"
+    if [ -x "${SCRIPT_DIR}/.venv/bin/python" ]; then
+        py_bin="${SCRIPT_DIR}/.venv/bin/python"
+    elif ! command -v python3 >/dev/null 2>&1; then
+        echo -e "   ${YELLOW}⚠ Python runtime not found; cannot check or start ADB Touch API.${NC}"
+        return 0
+    fi
+
+    local actuator_backend
+    actuator_backend="$(get_config_value "ARTEMIS_ACTUATOR_BACKEND" "adb" | tr '[:upper:]' '[:lower:]')"
+    if [ "${actuator_backend}" != "http" ]; then
+        echo -e "   ${CYAN}ℹ️  Actuator backend is '${actuator_backend}'; skipping HTTP Touch API check.${NC}"
+        return 0
+    fi
+
+    local touch_api_url
+    touch_api_url="$(get_config_value "ARTEMIS_TOUCH_API_URL" "http://127.0.0.1:11431")"
+    local base_url="${touch_api_url%/}"
+
+    local parsed
+    if ! parsed="$("${py_bin}" - "${base_url}" <<'PY'
+import sys
+from urllib.parse import urlsplit
+
+base_url = sys.argv[1]
+parts = urlsplit(base_url)
+try:
+    port = parts.port if parts.port is not None else 11431
+except ValueError:
+    raise SystemExit(1)
+if parts.scheme not in ("http", "https") or not parts.hostname:
+    raise SystemExit(1)
+
+host = parts.hostname.strip("[]").lower()
+path = parts.path.strip("/")
+if host == "0.0.0.0":
+    probe_url = f"{parts.scheme}://127.0.0.1:{port}"
+elif host == "::":
+    probe_url = f"{parts.scheme}://[::1]:{port}"
+else:
+    probe_url = base_url
+
+print(f"{parts.scheme}\t{host}\t{port}\t{probe_url}\t{path}")
+PY
+)"; then
+        echo -e "   ${YELLOW}⚠ Invalid ARTEMIS_TOUCH_API_URL ('${touch_api_url}'); skipping Touch API auto-start.${NC}"
+        return 0
+    fi
+
+    local scheme host_lower port probe_url path_prefix
+    IFS=$'\t' read -r scheme host_lower port probe_url path_prefix <<< "${parsed}"
+
+    if is_touch_api_available "${probe_url}" 3; then
+        echo -e "   ${GREEN}✓ HTTP Touch API is already available at ${base_url}.${NC}"
+        return 0
+    fi
+
+    case "${host_lower}" in
+        127.0.0.1|localhost|::1|0.0.0.0|::) ;;
+        *)
+            echo -e "   ${YELLOW}⚠ Remote HTTP Touch API at ${base_url} is unreachable. Start it manually before running tasks.${NC}"
+            return 0
+            ;;
+    esac
+
+    if [ "${scheme}" != "http" ]; then
+        echo -e "   ${YELLOW}⚠ HTTPS Touch API at ${base_url} is unreachable. Cannot auto-start local HTTP Touch API for HTTPS.${NC}"
+        return 0
+    fi
+
+    if [ -n "${path_prefix}" ]; then
+        echo -e "   ${YELLOW}⚠ HTTP Touch API at ${base_url} has a custom path prefix; skipping local auto-start.${NC}"
+        return 0
+    fi
+
+    local bind_host
+    bind_host="$(get_config_value "TOUCH_API_HOST" "")"
+    if [ -z "${bind_host}" ]; then
+        case "${host_lower}" in
+            0.0.0.0|::1|::) bind_host="${host_lower}" ;;
+            *) bind_host="127.0.0.1" ;;
+        esac
+    fi
+
+    local run_cmd=()
+    if [ -x "${SCRIPT_DIR}/.venv/bin/python" ]; then
+        run_cmd=("${SCRIPT_DIR}/.venv/bin/python" "-m" "artemis.interfaces.touch_api.server")
+    elif command -v uv >/dev/null 2>&1; then
+        run_cmd=("uv" "run" "--no-sync" "python" "-m" "artemis.interfaces.touch_api.server")
+    else
+        echo -e "   ${YELLOW}⚠ Python runtime not found; cannot start ADB Touch API.${NC}"
+        return 0
+    fi
+
+    local log_dir="${SCRIPT_DIR}/traces"
+    mkdir -p "${log_dir}"
+    local stdout_log="${log_dir}/touch_api.log"
+    local stderr_log="${log_dir}/touch_api.err.log"
+
+    echo -e "   ${YELLOW}⚡ HTTP Touch API unavailable at ${base_url}. Starting ADB Touch API on ${bind_host}:${port}...${NC}"
+
+    TOUCH_API_HOST="${bind_host}" TOUCH_API_PORT="${port}" PYTHONUNBUFFERED="1" \
+        nohup "${run_cmd[@]}" </dev/null >"${stdout_log}" 2>"${stderr_log}" &
+    local touch_pid=$!
+
+    local ready=false
+    local elapsed=0
+    local max_wait=50 # 50 * 0.4s = 20s
+    while [ "${elapsed}" -lt "${max_wait}" ]; do
+        if ! kill -0 "${touch_pid}" 2>/dev/null; then
+            break
+        fi
+        if is_touch_api_available "${probe_url}" 2; then
+            ready=true
+            break
+        fi
+        sleep 0.4
+        elapsed=$((elapsed + 1))
+    done
+
+    if [ "${ready}" = true ]; then
+        echo -e "   ${GREEN}✓ ADB Touch API started (PID: ${touch_pid}) at ${base_url}.${NC}"
+        echo -e "   ${CYAN}ℹ️  Touch API logs: ${stdout_log}${NC}"
+    elif ! kill -0 "${touch_pid}" 2>/dev/null; then
+        local exit_code="unknown"
+        if wait "${touch_pid}" 2>/dev/null; then
+            exit_code=0
+        else
+            exit_code=$?
+        fi
+        echo -e "   ${YELLOW}⚠ ADB Touch API exited before becoming ready (exit code: ${exit_code}).${NC}"
+        if [ -f "${stderr_log}" ]; then
+            tail -n 8 "${stderr_log}" | sed '/^[[:space:]]*$/d' | while IFS= read -r line; do
+                echo -e "      ${YELLOW}${line}${NC}"
+            done
+        fi
+        echo -e "   ${CYAN}ℹ️  Continuing startup. Check logs at: ${stderr_log}${NC}"
+    else
+        echo -e "   ${YELLOW}⚠ ADB Touch API (PID: ${touch_pid}) did not respond within 20s at ${base_url}.${NC}"
+        echo -e "   ${CYAN}ℹ️  Continuing startup. Check logs at: ${stderr_log}${NC}"
+    fi
+}
+
 # 8. Detect environment & launch unified Showcase UI
 IS_REMOTE=false
 if [ -n "${SSH_CONNECTION:-}" ] || [ -n "${SSH_CLIENT:-}" ] || [ -n "${SSH_TTY:-}" ] || [ -z "${DISPLAY:-}" ]; then
@@ -429,6 +658,9 @@ fi
 if command -v adb >/dev/null 2>&1; then
     (unset ADB_SERVER_SOCKET; adb start-server >/dev/null 2>&1 || true)
 fi
+
+# Ensure HTTP Touch API is running if ARTEMIS_ACTUATOR_BACKEND=http
+ensure_touch_api_server
 
 # Launch via `python -m artemis` (not the `artemis` console-script shim) so the
 # long-running server never pins .venv/Scripts/artemis[.exe] against reinstalls.

@@ -509,6 +509,7 @@ async def get_model_config_and_env():
         "config_content": config_content,
         "default_model": parsed_config.get("default", {}),
         "image_max_dim": image_res_state["image_max_dim"],
+        "image_max_dim_source": image_res_state["source"],
         "pro_targets": build_pro_targets_state(parsed_config),
         "supported_providers": SUPPORTED_PROVIDER_OPTIONS,
         "presets": parsed_config.get("presets", {}),
@@ -773,11 +774,29 @@ async def update_image_resolution_endpoint(
     from pydantic import ValidationError
 
     try:
-        from apps.admin_console.services.custom_model_service import update_image_max_dim_config
+        from apps.admin_console.services.custom_model_service import (
+            get_image_max_dim_state,
+            update_image_max_dim_config,
+        )
     except ImportError:
-        from admin_console.services.custom_model_service import update_image_max_dim_config
+        from admin_console.services.custom_model_service import (
+            get_image_max_dim_state,
+            update_image_max_dim_config,
+        )
 
     _require_local_admin_request(request)
+
+    current_state = get_image_max_dim_state()
+    current_source = str(current_state.get("source") or "")
+    if current_source.startswith("env:"):
+        env_key = current_source.split(":", 1)[1]
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Screenshot resolution is locked by {env_key} in .env or the environment. "
+                "Remove or unset it and restart to change this setting from the Web UI."
+            ),
+        )
 
     try:
         result = update_image_max_dim_config(payload.image_max_dim)
