@@ -69,12 +69,16 @@ describe('HomeComponent Screenshot Resolution Card', () => {
     http.verify();
   });
 
-  function buildMockConfig(imageMaxDim: number): ModelConfigEnvResponse {
+  function buildMockConfig(
+    imageMaxDim: number,
+    imageMaxDimSource: string = 'artemis.jsonc'
+  ): ModelConfigEnvResponse {
     return {
       config_path: 'config/artemis.jsonc',
       config_filename: 'artemis.jsonc',
       config_content: '{}',
       image_max_dim: imageMaxDim,
+      image_max_dim_source: imageMaxDimSource,
       default_model: {
         provider: 'google',
         model: 'gemini-3.8-flash'
@@ -90,13 +94,16 @@ describe('HomeComponent Screenshot Resolution Card', () => {
     };
   }
 
-  function flushInitialModelConfig(imageMaxDim: number): void {
+  function flushInitialModelConfig(
+    imageMaxDim: number,
+    imageMaxDimSource: string = 'artemis.jsonc'
+  ): void {
     const req = http.expectOne('/api/system/model-config-env');
-    req.flush(buildMockConfig(imageMaxDim));
+    req.flush(buildMockConfig(imageMaxDim, imageMaxDimSource));
     drainNonSaveRequests();
   }
 
-  it('renders only the 6 fixed resolution options on one row without custom input or zero labels', () => {
+  it('renders a resolution slider from 720 px up to Original resolution', () => {
     const fixture = TestBed.createComponent(HomeComponent);
     const component = fixture.componentInstance;
     component.activeTab.set('diagnostics');
@@ -108,49 +115,39 @@ describe('HomeComponent Screenshot Resolution Card', () => {
     const card: HTMLElement | null = fixture.nativeElement.querySelector('.image-resolution-card');
     expect(card).toBeTruthy();
 
-    expect(card!.querySelector('input')).toBeNull();
+    expect(card!.querySelector('.resolution-segmented-control')).toBeNull();
     expect(card!.textContent).not.toContain('disables downscaling');
     expect(card!.textContent).not.toContain('(0)');
     expect(card!.textContent).not.toContain('(Disabled)');
 
     const row = card!.querySelector('.resolution-controls-row');
     expect(row).toBeTruthy();
-    expect(row!.querySelector('.resolution-segmented-control')).toBeTruthy();
+    const slider = row!.querySelector<HTMLInputElement>('input[type="range"].resolution-slider');
+    expect(slider).toBeTruthy();
+    expect(slider!.min).toBe('720');
+    expect(slider!.max).toBe('2560');
+    expect(slider!.value).toBe('1280');
     expect(row!.querySelector('.btn-picker-primary')?.textContent).toContain('Apply');
-
-    const optionButtons = Array.from(
-      row!.querySelectorAll<HTMLButtonElement>('.resolution-segment-btn')
-    );
-    expect(optionButtons.map(btn => btn.textContent?.trim())).toEqual([
-      '720',
-      '1024',
-      '1280',
-      '1600',
-      '1920',
-      'Original'
-    ]);
 
     const badge = card!.querySelector('.resolution-active-badge');
     expect(badge?.textContent?.trim()).toBe('1280 px');
+    const readout = card!.querySelector('.resolution-slider-value');
+    expect(readout?.textContent?.trim()).toBe('1280 px');
 
-    const selectedInitially = optionButtons.filter(btn => btn.classList.contains('is-selected'));
-    expect(selectedInitially.length).toBe(1);
-    expect(selectedInitially[0].textContent?.trim()).toBe('1280');
-
-    // Selecting 1920 then Original keeps only one option highlighted at a time.
-    optionButtons[4].click();
+    // Moving to 1600 updates the live readout.
+    slider!.value = '1600';
+    slider!.dispatchEvent(new Event('input'));
     fixture.detectChanges();
-    const selected1920 = optionButtons.filter(btn => btn.classList.contains('is-selected'));
-    expect(selected1920.length).toBe(1);
-    expect(selected1920[0].textContent?.trim()).toBe('1920');
+    expect(component.selectedImageMaxDim()).toBe(1600);
+    expect(readout?.textContent?.trim()).toBe('1600 px');
 
-    const originalBtn = optionButtons[5];
-    originalBtn.click();
+    // Moving to the right edge selects Original (image_max_dim = 0).
+    slider!.value = slider!.max;
+    slider!.dispatchEvent(new Event('input'));
     fixture.detectChanges();
-
-    const selectedAfterClick = optionButtons.filter(btn => btn.classList.contains('is-selected'));
-    expect(selectedAfterClick.length).toBe(1);
-    expect(selectedAfterClick[0].textContent?.trim()).toBe('Original');
+    expect(component.selectedImageMaxDim()).toBe(0);
+    expect(readout?.textContent?.trim()).toBe('Original');
+    expect(readout?.classList.contains('is-original')).toBeTrue();
 
     const applyBtn = row!.querySelector<HTMLButtonElement>('.btn-picker-primary')!;
     applyBtn.click();
@@ -169,6 +166,81 @@ describe('HomeComponent Screenshot Resolution Card', () => {
 
     expect(badge?.textContent?.trim()).toBe('Original');
     expect(badge?.classList.contains('is-original')).toBeTrue();
+    expect(card!.querySelector('.image-resolution-env-notice')).toBeNull();
+
+    fixture.destroy();
+  });
+
+  it('formats slider readout, bounds, and badge as WxH when a device resolution is available', () => {
+    const fixture = TestBed.createComponent(HomeComponent);
+    const component = fixture.componentInstance;
+    component.activeTab.set('diagnostics');
+    fixture.detectChanges();
+
+    flushInitialModelConfig(1280);
+    component.systemService.readinessReport.set({
+      active_device: {
+        serial: 'emulator-5554',
+        model: 'Pixel 8',
+        state: 'device',
+        screen_resolution: '1080x2400'
+      }
+    } as any);
+    fixture.detectChanges();
+
+    const card: HTMLElement | null = fixture.nativeElement.querySelector('.image-resolution-card');
+    expect(card).toBeTruthy();
+
+    const slider = card!.querySelector<HTMLInputElement>('input[type="range"].resolution-slider')!;
+    expect(slider.min).toBe('720');
+    expect(slider.max).toBe('2400');
+
+    const bounds = Array.from(card!.querySelectorAll('.resolution-slider-bound')).map(el =>
+      el.textContent?.trim()
+    );
+    expect(bounds).toEqual(['324×720', 'Original (1080×2400)']);
+
+    const badge = card!.querySelector('.resolution-active-badge');
+    expect(badge?.textContent?.trim()).toBe('576×1280');
+
+    const readout = card!.querySelector('.resolution-slider-value');
+    expect(readout?.textContent?.trim()).toBe('576×1280');
+
+    fixture.destroy();
+  });
+
+  it('disables resolution slider and displays env notice when locked by .env', () => {
+    const fixture = TestBed.createComponent(HomeComponent);
+    const component = fixture.componentInstance;
+    component.activeTab.set('diagnostics');
+    fixture.detectChanges();
+
+    flushInitialModelConfig(1024, 'env:ARTEMIS_IMAGE_MAX_DIM');
+    fixture.detectChanges();
+
+    const card: HTMLElement | null = fixture.nativeElement.querySelector('.image-resolution-card');
+    expect(card).toBeTruthy();
+
+    const badge = card!.querySelector('.resolution-active-badge');
+    expect(badge?.textContent?.trim()).toBe('1024 px');
+
+    const slider = card!.querySelector<HTMLInputElement>('input[type="range"].resolution-slider')!;
+    expect(slider.disabled).toBeTrue();
+    expect(slider.value).toBe('1024');
+
+    const applyBtn = card!.querySelector<HTMLButtonElement>('.btn-picker-primary')!;
+    expect(applyBtn.disabled).toBeTrue();
+
+    const notice = card!.querySelector('.image-resolution-env-notice');
+    expect(notice).toBeTruthy();
+    expect(notice!.textContent).toContain('ARTEMIS_IMAGE_MAX_DIM');
+    expect(notice!.textContent).toContain('.env');
+
+    slider.value = '720';
+    component.onImageMaxDimSliderInput({ target: slider } as unknown as Event);
+    expect(component.selectedImageMaxDim()).toBe(1024);
+    component.saveImageMaxDim();
+    http.expectNone('/api/system/image-resolution');
 
     fixture.destroy();
   });

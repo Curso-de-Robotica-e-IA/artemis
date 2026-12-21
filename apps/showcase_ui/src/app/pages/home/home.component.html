@@ -633,22 +633,45 @@
 
         <div class="image-resolution-body">
           <div class="resolution-controls-row">
-            <div class="resolution-segmented-control" role="group" aria-label="Screenshot resolution options">
-              @for (preset of imageMaxDimPresets; track preset.value) {
-              <button type="button" class="resolution-segment-btn"
-                [class.is-selected]="selectedImageMaxDim() === preset.value"
-                [disabled]="isSavingImageMaxDim()"
-                (click)="selectImageMaxDimPreset(preset.value, $event)">{{ preset.label }}</button>
-              }
+            <div class="resolution-slider-wrapper" [class.is-disabled]="isSavingImageMaxDim() || isImageMaxDimLockedByEnv()">
+              <div class="resolution-slider-top">
+                <span class="resolution-slider-bound">{{ formatImageMaxDimMinBound() }}</span>
+                <span class="resolution-slider-value" [class.is-original]="selectedImageMaxDim() === 0">
+                  {{ formatImageMaxDimSliderReadout(selectedImageMaxDim()) }}
+                </span>
+                <span class="resolution-slider-bound">
+                  {{ formatImageMaxDimSliderReadout(0) }}
+                </span>
+              </div>
+
+              <input type="range" class="resolution-slider"
+                aria-label="Screenshot resolution"
+                [attr.aria-valuetext]="formatImageMaxDimSliderReadout(selectedImageMaxDim())"
+                [min]="imageMaxDimMin"
+                [max]="imageMaxDimSliderMax()"
+                [step]="1"
+                [value]="imageMaxDimSliderValue()"
+                [style.--slider-progress]="imageMaxDimSliderPercent() + '%'"
+                [disabled]="isSavingImageMaxDim() || isImageMaxDimLockedByEnv()"
+                (input)="onImageMaxDimSliderInput($event)" />
             </div>
 
             <button type="button" class="btn-picker-primary"
-              [disabled]="isSavingImageMaxDim() || !isImageMaxDimPresetValid()"
+              [disabled]="isSavingImageMaxDim() || isImageMaxDimLockedByEnv() || !isImageMaxDimValid()"
               (click)="saveImageMaxDim($event)">
               <span class="material-symbols-outlined">check</span>
               <span>{{ isSavingImageMaxDim() ? 'Applying...' : 'Apply' }}</span>
             </button>
           </div>
+
+          @if (imageMaxDimEnvVar(); as envVar) {
+          <div class="picker-feedback warning image-resolution-env-notice" role="status">
+            <span class="material-symbols-outlined">lock</span>
+            <span>
+              Locked by <code>{{ envVar }}</code> in <code>.env</code> (or environment). Remove or unset it and restart to change this setting here.
+            </span>
+          </div>
+          }
 
           @if (imageMaxDimSaveMessage()) {
           <div class="picker-feedback success">

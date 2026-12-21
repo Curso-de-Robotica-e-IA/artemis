@@ -225,22 +225,59 @@ export class HomeComponent implements OnInit, OnDestroy {
   });
 
   // Screenshot Resolution (agent.image_max_dim) state
-  public readonly imageMaxDimPresets: ReadonlyArray<{ value: number; label: string }> = [
-    { value: 720, label: '720' },
-    { value: 1024, label: '1024' },
-    { value: 1280, label: '1280' },
-    { value: 1600, label: '1600' },
-    { value: 1920, label: '1920' },
-    { value: 0, label: 'Original' }
-  ];
+  public readonly imageMaxDimMin = 720;
+  public readonly imageMaxDimFallbackMax = 2560;
+  public nativeDeviceResolution = computed<{ width: number; height: number; maxDim: number } | null>(() => {
+    const candidates = [...this.selectedDevices(), ...this.connectedDevices()];
+    for (const dev of candidates) {
+      const parsed = this.parseDeviceResolution(dev?.screen_resolution);
+      if (parsed !== null && parsed.maxDim > this.imageMaxDimMin) {
+        return parsed;
+      }
+    }
+    return null;
+  });
+  public nativeDeviceMaxDim = computed<number | null>(() => this.nativeDeviceResolution()?.maxDim ?? null);
+  public imageMaxDimSliderMax = computed<number>(() => {
+    return this.nativeDeviceMaxDim() ?? this.imageMaxDimFallbackMax;
+  });
   public activeImageMaxDim = computed<number>(() => {
     const val = this.modelConfigEnv()?.image_max_dim;
     return typeof val === 'number' && Number.isFinite(val) && val >= 0 ? Math.trunc(val) : 1280;
   });
-  public selectedImageMaxDim = signal<number>(1280);
-  public isImageMaxDimPresetValid = computed<boolean>(() =>
-    this.imageMaxDimPresets.some(preset => preset.value === this.selectedImageMaxDim())
+  public imageMaxDimSource = computed<string>(
+    () => this.modelConfigEnv()?.image_max_dim_source || 'artemis.jsonc'
   );
+  public imageMaxDimEnvVar = computed<string | null>(() => {
+    const src = this.imageMaxDimSource();
+    if (!src.startsWith('env:')) {
+      return null;
+    }
+    const envVar = src.slice(4).trim();
+    return envVar || null;
+  });
+  public isImageMaxDimLockedByEnv = computed<boolean>(() => this.imageMaxDimEnvVar() !== null);
+  public selectedImageMaxDim = signal<number>(1280);
+  public imageMaxDimSliderValue = computed<number>(() => {
+    const selected = this.selectedImageMaxDim();
+    const max = this.imageMaxDimSliderMax();
+    if (selected === 0) {
+      return max;
+    }
+    return Math.min(Math.max(selected, this.imageMaxDimMin), max);
+  });
+  public imageMaxDimSliderPercent = computed<number>(() => {
+    const range = this.imageMaxDimSliderMax() - this.imageMaxDimMin;
+    if (range <= 0) {
+      return 100;
+    }
+    const ratio = (this.imageMaxDimSliderValue() - this.imageMaxDimMin) / range;
+    return Math.round(Math.min(Math.max(ratio, 0), 1) * 1000) / 10;
+  });
+  public isImageMaxDimValid = computed<boolean>(() => {
+    const val = this.selectedImageMaxDim();
+    return val === 0 || (Number.isInteger(val) && val >= this.imageMaxDimMin);
+  });
   public isImageMaxDimEdited = signal<boolean>(false);
   public isSavingImageMaxDim = signal<boolean>(false);
   public imageMaxDimSaveMessage = signal<string | null>(null);
@@ -1134,16 +1171,72 @@ export class HomeComponent implements OnInit, OnDestroy {
     });
   }
 
-  public formatImageMaxDimBadge(val: number): string {
-    return val === 0 ? 'Original' : `${val} px`;
+  private parseDeviceResolution(
+    resolution: string | null | undefined
+  ): { width: number; height: number; maxDim: number } | null {
+    const raw = (resolution || '').trim();
+    const match = raw.match(/(\d+)\s*[xX×]\s*(\d+)/);
+    if (!match) {
+      return null;
+    }
+    const width = Number.parseInt(match[1], 10);
+    const height = Number.parseInt(match[2], 10);
+    const maxDim = Math.max(width, height);
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      return null;
+    }
+    return { width, height, maxDim };
   }
 
-  public selectImageMaxDimPreset(value: number, event?: MouseEvent): void {
-    // Blur after pointer clicks so no lingering focus ring competes with active styling.
-    if (event && event.detail > 0 && event.currentTarget instanceof HTMLButtonElement) {
-      event.currentTarget.blur();
+  public formatScaledResolution(maxDim: number): string | null {
+    const native = this.nativeDeviceResolution();
+    if (!native) {
+      return null;
     }
-    this.selectedImageMaxDim.set(value);
+    if (maxDim === 0 || maxDim >= native.maxDim) {
+      return `${native.width}×${native.height}`;
+    }
+    const scale = maxDim / native.maxDim;
+    const scaledW = Math.max(1, Math.round(native.width * scale));
+    const scaledH = Math.max(1, Math.round(native.height * scale));
+    return `${scaledW}×${scaledH}`;
+  }
+
+  public formatImageMaxDimBadge(val: number): string {
+    const dims = this.formatScaledResolution(val);
+    if (val === 0) {
+      return dims ? `Original (${dims})` : 'Original';
+    }
+    return dims ? `${dims}` : `${val} px`;
+  }
+
+  public formatImageMaxDimSliderReadout(val: number): string {
+    const dims = this.formatScaledResolution(val);
+    if (val === 0) {
+      return dims ? `Original (${dims})` : 'Original';
+    }
+    return dims ? `${dims}` : `${val} px`;
+  }
+
+  public formatImageMaxDimMinBound(): string {
+    return this.formatScaledResolution(this.imageMaxDimMin) ?? `${this.imageMaxDimMin} px`;
+  }
+
+  public onImageMaxDimSliderInput(event: Event): void {
+    if (this.isImageMaxDimLockedByEnv()) {
+      return;
+    }
+    const target = event.target as HTMLInputElement | null;
+    if (!target) {
+      return;
+    }
+    const raw = Number.parseInt(target.value, 10);
+    if (!Number.isFinite(raw)) {
+      return;
+    }
+    const max = this.imageMaxDimSliderMax();
+    const clamped = Math.min(Math.max(raw, this.imageMaxDimMin), max);
+    this.selectedImageMaxDim.set(clamped >= max ? 0 : clamped);
     this.isImageMaxDimEdited.set(true);
     this.imageMaxDimSaveError.set(null);
     this.imageMaxDimSaveMessage.set(null);
@@ -1153,9 +1246,14 @@ export class HomeComponent implements OnInit, OnDestroy {
     if (event && event.detail > 0 && event.currentTarget instanceof HTMLButtonElement) {
       event.currentTarget.blur();
     }
+    if (this.isImageMaxDimLockedByEnv()) {
+      return;
+    }
     const selected = this.selectedImageMaxDim();
-    if (!this.isImageMaxDimPresetValid()) {
-      this.imageMaxDimSaveError.set('Select one of the available resolution options.');
+    if (!this.isImageMaxDimValid()) {
+      this.imageMaxDimSaveError.set(
+        `Select a resolution between ${this.imageMaxDimMin} px and Original.`
+      );
       return;
     }
 

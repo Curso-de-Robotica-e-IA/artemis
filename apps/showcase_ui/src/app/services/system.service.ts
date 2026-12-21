@@ -969,6 +969,7 @@ export interface ModelConfigEnvResponse {
   config_filename: string;
   config_content: string;
   image_max_dim?: number;
+  image_max_dim_source?: string;
   default_model: {
     provider?: string;
     model?: string;
