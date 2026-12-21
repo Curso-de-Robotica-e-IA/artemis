@@ -552,7 +552,11 @@ class Agent(AgentBase):
                         if res is not None:
                             converted.append(res)
                     return converted if converted else None
-                if len(coords) == 2 and isinstance(coords[0], (int, float)) and isinstance(coords[1], (int, float)):
+                if (
+                    len(coords) == 2
+                    and isinstance(coords[0], (int, float))
+                    and isinstance(coords[1], (int, float))
+                ):
                     return [
                         int(round(coords[0] * width / 1000.0)),
                         int(round(coords[1] * height / 1000.0)),
@@ -579,7 +583,9 @@ class Agent(AgentBase):
                     {},
                 )
             action_name = action_data.get("action", "")
-            norm_coords = action_data.get("normalized_coordinates") or action_data.get("coordinates")
+            norm_coords = action_data.get("normalized_coordinates") or action_data.get(
+                "coordinates"
+            )
             args = action_data.get("args") or {}
             pixel_coords = _convert_norm_to_pixels(norm_coords)
 

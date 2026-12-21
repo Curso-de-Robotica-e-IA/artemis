@@ -3,7 +3,12 @@ from unittest.mock import Mock, patch
 import pytest
 
 from artemis.agents.flash.runner import FlashRunner
-from artemis.config.agent import AgentGlobalConfig, ExplorerConfig, is_explorer_enabled, is_tool_denylisted
+from artemis.config.agent import (
+    AgentGlobalConfig,
+    ExplorerConfig,
+    is_explorer_enabled,
+    is_tool_denylisted,
+)
 from artemis.context import ArtemisContext, ExecutionSetup
 
 
@@ -35,9 +40,7 @@ def test_is_explorer_enabled_default():
 
 def test_is_explorer_enabled_when_disabled():
     ctx = Mock(spec=ArtemisContext)
-    cfg = AgentGlobalConfig.model_validate({
-        "explorer": {"enabled": False}
-    })
+    cfg = AgentGlobalConfig.model_validate({"explorer": {"enabled": False}})
     ctx.agent_config = cfg
     ctx.execution_setup = ExecutionSetup(explorer=cfg.explorer)
     assert is_explorer_enabled(ctx, "operator") is False
@@ -46,12 +49,9 @@ def test_is_explorer_enabled_when_disabled():
 
 def test_is_explorer_enabled_when_denylisted():
     ctx = Mock(spec=ArtemisContext)
-    cfg = AgentGlobalConfig.model_validate({
-        "denylisted_tools": {
-            "operator": ["ask_explorer"],
-            "flash": ["ask_explorer"]
-        }
-    })
+    cfg = AgentGlobalConfig.model_validate(
+        {"denylisted_tools": {"operator": ["ask_explorer"], "flash": ["ask_explorer"]}}
+    )
     ctx.agent_config = cfg
     ctx.execution_setup = ExecutionSetup()
     assert is_explorer_enabled(ctx, "operator") is False
@@ -60,9 +60,9 @@ def test_is_explorer_enabled_when_denylisted():
 
 def test_flash_runner_omits_ask_explorer_when_disabled(mock_context):
     with patch("artemis.controllers.unified_controller.get_driver"):
-        mock_context.agent_config = AgentGlobalConfig.model_validate({
-            "explorer": {"enabled": False}
-        })
+        mock_context.agent_config = AgentGlobalConfig.model_validate(
+            {"explorer": {"enabled": False}}
+        )
         mock_context.execution_setup = ExecutionSetup(explorer=mock_context.agent_config.explorer)
 
         runner = FlashRunner(mock_context, goal="test goal")
@@ -79,11 +79,9 @@ def test_flash_runner_omits_ask_explorer_when_disabled(mock_context):
 
 def test_flash_runner_omits_denylisted_tools(mock_context):
     with patch("artemis.controllers.unified_controller.get_driver"):
-        mock_context.agent_config = AgentGlobalConfig.model_validate({
-            "denylisted_tools": {
-                "flash": ["ask_explorer", "swipe"]
-            }
-        })
+        mock_context.agent_config = AgentGlobalConfig.model_validate(
+            {"denylisted_tools": {"flash": ["ask_explorer", "swipe"]}}
+        )
         mock_context.execution_setup = ExecutionSetup()
 
         runner = FlashRunner(mock_context, goal="test goal")
@@ -105,11 +103,13 @@ def test_resolve_operator_prompt_tools_without_subagents():
         video_recording_tools_enabled=False,
         explorer=ExplorerConfig(enabled=False),
     )
-    ctx.agent_config = AgentGlobalConfig.model_validate({
-        "explorer": {"enabled": False},
-        "video_analyzer": {"enabled": False},
-        "denylisted_tools": {"operator": ["ask_diagnoser"]}
-    })
+    ctx.agent_config = AgentGlobalConfig.model_validate(
+        {
+            "explorer": {"enabled": False},
+            "video_analyzer": {"enabled": False},
+            "denylisted_tools": {"operator": ["ask_diagnoser"]},
+        }
+    )
 
     available = resolve_operator_prompt_tools(ctx)
     assert "ask_explorer" not in available

@@ -438,9 +438,7 @@ def create_touch_api_app(
         if state_holder["custom_actuator"] and act is not None:
             _sync_actuator_dimensions(act, new_ctx, width, height)
         else:
-            state_holder["actuator"] = AdbActuator(
-                new_ctx, controller=state_holder["controller"]
-            )
+            state_holder["actuator"] = AdbActuator(new_ctx, controller=state_holder["controller"])
 
         body = DeviceConfigResponse(
             ok=True,

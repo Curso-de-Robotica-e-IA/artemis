@@ -252,10 +252,12 @@ Before being passed to the VLM, base64-encoded screenshots are structured accord
   ```
 - **In Pro Operator** (`artemis/agents/operator/prompts.py`, `ObservationPromptComponent`):
   ```python
-  builder.add_human_content({
-      "type": "image_url",
-      "image_url": {"url": f"data:image/jpeg;base64,{latest_screenshot_b64}"},
-  })
+  builder.add_human_content(
+      {
+          "type": "image_url",
+          "image_url": {"url": f"data:image/jpeg;base64,{latest_screenshot_b64}"},
+      }
+  )
   ```
 
 ### 4.3 Practical Guide to Adjusting Resolution and Compression
@@ -268,6 +270,7 @@ Resize screenshots before base64 encoding inside `third_party/mobile_use/clients
 ```python
 import io
 from PIL import Image
+
 
 def resize_screenshot_bytes(img_bytes: bytes, max_dim: int = 1080, quality: int = 80) -> bytes:
     """Resizes screenshot preserving aspect ratio."""

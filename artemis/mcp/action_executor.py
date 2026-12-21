@@ -96,7 +96,9 @@ class McpActionExecutor:
     ):
         self.ctx = ctx
         self.actuator = (
-            actuator or getattr(ctx, "actuator", None) or create_actuator(ctx, controller=controller)
+            actuator
+            or getattr(ctx, "actuator", None)
+            or create_actuator(ctx, controller=controller)
         )
         self.controller = self.actuator.controller
         # Identifies the calling agent / profile to the Explorer tier resolver
@@ -211,7 +213,11 @@ class McpActionExecutor:
                         message = res.message
                     else:
                         message = next(
-                            (b.text for b in raw_result.content if getattr(b, "type", "") == "text"),
+                            (
+                                b.text
+                                for b in raw_result.content
+                                if getattr(b, "type", "") == "text"
+                            ),
                             f"Extension tool '{raw_name}' completed.",
                         )
                         res = ActionResult.success(raw_name, message)
@@ -277,7 +283,8 @@ class McpActionExecutor:
                 "normalized_coordinates": res.normalized_coordinates,
                 "target_semantics": target_semantics,
                 "target_coordinates": target_coordinates,
-                "activity": getattr(obs, "activity", None) or getattr(state, "current_activity", None),
+                "activity": getattr(obs, "activity", None)
+                or getattr(state, "current_activity", None),
                 "package": getattr(obs, "package", None) or getattr(state, "current_package", None),
             },
         )
@@ -408,9 +415,7 @@ class McpActionExecutor:
             )
 
         if raw_name in ("release_drag_and_hold", "drop"):
-            return self._translate_release_drag_and_hold(
-                args, state, index_elements=index_elements
-            )
+            return self._translate_release_drag_and_hold(args, state, index_elements=index_elements)
 
         if raw_name == "press_key":
             return "press_key", {"key": args.get("key", "BACK")}, None, {}
@@ -733,9 +738,7 @@ class McpActionExecutor:
             hold_ms = int(1000 if raw_hold is None else raw_hold)
             duration_ms = int(400 if raw_dur is None else raw_dur)
         except (ValueError, TypeError) as exc:
-            raise _ArgError(
-                f"Error during {label}: Invalid hold_ms or duration_ms: {exc}"
-            ) from exc
+            raise _ArgError(f"Error during {label}: Invalid hold_ms or duration_ms: {exc}") from exc
         if hold_ms < 0:
             raise _ArgError(f"Error during {label}: hold_ms must be >= 0, got {hold_ms}.")
         if duration_ms < 1:
@@ -776,7 +779,9 @@ class McpActionExecutor:
         try:
             duration_ms = int(400 if raw_dur is None else raw_dur)
         except (ValueError, TypeError) as exc:
-            raise _ArgError(f"Error during release drag and hold: Invalid duration_ms: {exc}") from exc
+            raise _ArgError(
+                f"Error during release drag and hold: Invalid duration_ms: {exc}"
+            ) from exc
         if duration_ms < 1:
             raise _ArgError(
                 f"Error during release drag and hold: duration_ms must be >= 1, got {duration_ms}."

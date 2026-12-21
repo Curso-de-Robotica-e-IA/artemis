@@ -225,18 +225,27 @@ def test_image_scaling_logs_effective_resolution(monkeypatch):
     large = _create_test_image_bytes(1080, 2400)
     encode_image_for_llm(large, max_dim=1200, caller="flash")
     assert len(logged) == 1
-    assert "[ImageScaling] caller=flash 1080x2400 -> 540x1200 (image_max_dim=1200 [scaled]," in logged[0]
+    assert (
+        "[ImageScaling] caller=flash 1080x2400 -> 540x1200 (image_max_dim=1200 [scaled],"
+        in logged[0]
+    )
 
     logged.clear()
     encode_image_for_llm(large, max_dim=0, caller="operator")
     assert len(logged) == 1
-    assert "[ImageScaling] caller=operator 1080x2400 -> 1080x2400 (image_max_dim=0 [original]," in logged[0]
+    assert (
+        "[ImageScaling] caller=operator 1080x2400 -> 1080x2400 (image_max_dim=0 [original],"
+        in logged[0]
+    )
 
     logged.clear()
     small = _create_test_image_bytes(400, 800)
     encode_image_for_llm(small, max_dim=1280, caller="checker")
     assert len(logged) == 1
-    assert "[ImageScaling] caller=checker 400x800 -> 400x800 (image_max_dim=1280 [unchanged]," in logged[0]
+    assert (
+        "[ImageScaling] caller=checker 400x800 -> 400x800 (image_max_dim=1280 [unchanged],"
+        in logged[0]
+    )
 
     logged.clear()
     encode_image_for_llm(large, max_dim=720, caller="video_analyzer", log_resolution=False)

@@ -135,13 +135,11 @@ def test_reduced_enums_stay_well_formed():
     )
     assert (
         "Physical device actions (`click`, `input_text`, `swipe`, `drag_and_drop`,"
-        " `drag_and_hold`, `release_drag_and_hold`, `press_key`, `long_press`)"
-        in out
+        " `drag_and_hold`, `release_drag_and_hold`, `press_key`, `long_press`)" in out
     )
     assert (
         "Turn-Ending Action (`click`, `swipe`, `drag_and_drop`, `drag_and_hold`,"
-        " `release_drag_and_hold`, `input_text`, `long_press`, or `press_key`)"
-        in out
+        " `release_drag_and_hold`, `input_text`, `long_press`, or `press_key`)" in out
     )
 
 
@@ -280,7 +278,13 @@ def test_gesture_disambiguation_and_cross_fallback_cleanly_gated():
     assert "`release_drag_and_hold`" in op_full
     assert "`hold_ms=0`" in op_full
 
-    for missing in ("swipe", "drag_and_drop", "drag_and_hold", "release_drag_and_hold", "long_press"):
+    for missing in (
+        "swipe",
+        "drag_and_drop",
+        "drag_and_hold",
+        "release_drag_and_hold",
+        "long_press",
+    ):
         op_pruned = apply_operator_prompt_contract(
             op_template, available_tools=OPERATOR_PROMPT_TOOLSET - {missing}
         )
@@ -303,5 +307,3 @@ def test_gesture_disambiguation_and_cross_fallback_cleanly_gated():
     for missing in ("swipe", "drag_and_drop", "drag_and_hold", "release_drag_and_hold"):
         flash_pruned = _render_flash((FLASH_FULL | {"long_press"}) - {missing})
         assert not _tool_refs(flash_pruned, missing), f"leaked '{missing}' in flash prompt"
-
-

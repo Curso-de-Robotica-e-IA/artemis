@@ -935,7 +935,9 @@ class DataEngine:
         )
         if not activity and action_taken and isinstance(action_taken, dict):
             activity = action_taken.get("current_activity") or action_taken.get("activity")
-        if activity and (activity.startswith("android.widget.") or activity.startswith("android.view.")):
+        if activity and (
+            activity.startswith("android.widget.") or activity.startswith("android.view.")
+        ):
             activity = None
         if not activity and hasattr(self, "ctx") and self.ctx:
             try:
@@ -945,7 +947,10 @@ class DataEngine:
                     if hasattr(helper, "_snapshot"):
                         snap = helper._snapshot()
                         snap_act = snap.get("activity")
-                        if snap_act and not (snap_act.startswith("android.widget.") or snap_act.startswith("android.view.")):
+                        if snap_act and not (
+                            snap_act.startswith("android.widget.")
+                            or snap_act.startswith("android.view.")
+                        ):
                             activity = snap_act
                         if not foreground_app and snap.get("package"):
                             foreground_app = snap.get("package")

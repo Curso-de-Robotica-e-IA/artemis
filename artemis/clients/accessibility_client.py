@@ -343,7 +343,9 @@ class AccessibilityClient:
         xml, elements = self._elements_from_dump(snapshot)
         package = snapshot.get("package") or None
         activity = snapshot.get("activity") or None
-        if activity and (activity.startswith("android.widget.") or activity.startswith("android.view.")):
+        if activity and (
+            activity.startswith("android.widget.") or activity.startswith("android.view.")
+        ):
             activity = None
         if not _has_usable_elements(elements, package):
             raise HelperEmptyHierarchy(

@@ -1857,7 +1857,8 @@ async def test_operator_rejects_swipe_and_wait_while_drag_hold_active_and_invali
     err_msgs = {
         m.tool_call_id: m
         for m in msgs_t3
-        if isinstance(m, ToolMessage) and m.tool_call_id in ("call_swipe_blocked", "call_wait_blocked")
+        if isinstance(m, ToolMessage)
+        and m.tool_call_id in ("call_swipe_blocked", "call_wait_blocked")
     }
     assert err_msgs["call_swipe_blocked"].status == "error"
     assert "release_drag_and_hold" in err_msgs["call_swipe_blocked"].content

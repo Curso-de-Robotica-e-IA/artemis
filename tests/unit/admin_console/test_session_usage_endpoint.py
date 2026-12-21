@@ -151,14 +151,16 @@ def test_usage_fallback_for_flash_runner_traces(tmp_path):
             (
                 "t1",
                 "s_flash",
-                json.dumps({
-                    "token_usage": {
-                        "prompt_tokens": 2759,
-                        "completion_tokens": 23,
-                        "total_tokens": 2782,
-                    },
-                    "response": "ok",
-                }),
+                json.dumps(
+                    {
+                        "token_usage": {
+                            "prompt_tokens": 2759,
+                            "completion_tokens": 23,
+                            "total_tokens": 2782,
+                        },
+                        "response": "ok",
+                    }
+                ),
             ),
         )
         conn.commit()
@@ -170,4 +172,3 @@ def test_usage_fallback_for_flash_runner_traces(tmp_path):
     assert usage["total_tokens"] == 2782
     assert usage["operator_context_tokens"] == 2759
     assert usage["operator_context_window_tokens"] == 24000
-

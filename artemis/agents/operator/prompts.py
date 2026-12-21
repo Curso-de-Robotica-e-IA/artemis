@@ -932,9 +932,7 @@ class ScreenshotSimilarityPromptComponent(PromptComponent):
         images_dir = Path(raw_base_dir) / "images"
         global_base_dir = getattr(ctx.data_engine, "global_base_dir", None)
         fallback_images_dir = (
-            Path(global_base_dir) / "images"
-            if isinstance(global_base_dir, (str, Path))
-            else None
+            Path(global_base_dir) / "images" if isinstance(global_base_dir, (str, Path)) else None
         )
         # 3. Compare current image with each past step's post-action screenshot
         for step_rec in recent_steps:

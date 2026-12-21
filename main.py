@@ -57,6 +57,7 @@ def start_screen_mirror(
             except subprocess.TimeoutExpired:
                 proc.kill()
 
+
 def get_device_serial() -> str:
     """Retorna o serial do dispositivo conectado via ADB."""
     try:
